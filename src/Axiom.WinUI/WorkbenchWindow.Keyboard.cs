@@ -64,7 +64,7 @@ public sealed partial class WorkbenchWindow
             var bulk = Column(10); var input = new TextBox { Header = "组合键（每行一个）", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxLength = 1024, MinHeight = 90, PlaceholderText = "Ctrl + Alt + K\nCtrl + Shift + S" };
             var addBulk = Action("加入名单"); addBulk.Click += (_, _) => { Add(input.Text); };
             bulk.Children.Add(input); bulk.Children.Add(addBulk); body.Children.Add(new Expander { Header = "批量输入组合键…", Content = bulk });
-            body.Children.Add(Text(detection ? "任意一个组合都能触发。至少含 Ctrl 或 Alt；按住不重复。" : "按列表顺序发送到当前前台窗口，可重复添加同一个组合。", 12, Muted));
+            body.Children.Add(Text(detection ? "任意一个组合都能触发。也可以只选一个键。全局占用所选输入，按住不重复。" : "按列表顺序发送到当前前台窗口，可重复添加同一个组合。", 12, Muted));
             RenderDraft();
             var dialog = new ContentDialog { Title = detection ? "触发快捷键" : "发送组合键", Content = new ScrollViewer { Content = body, MaxHeight = 480 },
                 PrimaryButtonText = "确认名单", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary, XamlRoot = shell.XamlRoot };

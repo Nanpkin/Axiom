@@ -82,7 +82,10 @@ public sealed class HotkeyCapabilityTests
         Assert.Equal(2, HotkeyCapabilities.ParseList(text, true).Length); Assert.Equal(3, HotkeyCapabilities.ParseList(text, false).Length);
         Assert.Equal("Enter", HotkeyCapabilities.ParseList("Enter", false).Single().Key);
         Assert.Throws<ArgumentException>(() => HotkeyCapabilities.ParseList("Ctrl+F12", true));
-        Assert.Throws<ArgumentException>(() => HotkeyCapabilities.ParseList("K", true));
+        Assert.Equal(ShortcutModifiers.None, HotkeyCapabilities.ParseList("K", true).Single().Modifiers);
+        Assert.Equal(ShortcutModifiers.Shift, HotkeyCapabilities.ParseList("Shift+F8", true).Single().Modifiers);
+        Assert.Equal(0xB3, HotkeyCapabilities.VirtualKey(HotkeyCapabilities.Parse("MediaPlayPause")));
+        Assert.Equal(0x67, HotkeyCapabilities.VirtualKey(HotkeyCapabilities.Parse("Num7")));
         Assert.Throws<ArgumentException>(() => HotkeyCapabilities.ParseList("Ctrl+Ctrl+K", false));
         Assert.Throws<ArgumentException>(() => HotkeyCapabilities.ParseList(string.Join("\n", Enumerable.Repeat("Ctrl+K", 17)), false));
     }
@@ -97,6 +100,12 @@ public sealed class HotkeyCapabilityTests
         var rule = compiler.Compile(config, "owner", ResourceScope.Session("owner", 1)); Assert.Equal(ConditionKind.Event, rule.Condition.Kind);
         Assert.Equal(TimeSpan.FromSeconds(1), rule.Timing.MinimumDuration);
         var reordered = compiler.Compile(config with { Action = config.Action with { Parameters = config.Action.Parameters.SetItem("chords", "Ctrl+C") } }, "owner", rule.Scope);
+        Assert.Equal(1, HotkeyCapabilities.Repeat(config.Action));
+        var repeated = config with { Action = config.Action with { Parameters = config.Action.Parameters.Add("repeat", "3") } };
+        Assert.NotEqual(rule.Action.Key, compiler.Compile(repeated, "owner", rule.Scope).Action.Key);
+        Assert.Throws<ArgumentException>(() => HotkeyCapabilities.Validate(config.Action with { Parameters = config.Action.Parameters.Add("repeat", "9") }));
+        Assert.Throws<ArgumentException>(() => HotkeyCapabilities.Validate(config.Action with { Parameters = config.Action.Parameters
+            .SetItem("chords", string.Join("\n", Enumerable.Repeat("Ctrl+Alt+Shift+Win+K", 16))).Add("repeat", "8") }));
         Assert.NotEqual(rule.Action.Key, reordered.Action.Key); // Distinct recipes do not keep claiming each other's resource.
         var path = Path.Combine(Path.GetTempPath(), "axiom-keys-" + Guid.NewGuid().ToString("N"), "tasks.db");
         try

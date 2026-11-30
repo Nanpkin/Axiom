@@ -29,7 +29,7 @@ public static class WindowsKeyboardInput
         return (false, $"输入未完整发送（{sent}/{inputs.Length}，Win32 {error}）；不重试，目标软件可能拒绝模拟输入。");
     }
     private static uint Flags(ushort key, bool up) => (up ? 2u : 0) |
-        (key is >= 0x21 and <= 0x28 or 0x2D or 0x2E or 0x5B or 0x5C or 0xA3 or 0xA5 ? 1u : 0);
+        (key is >= 0x21 and <= 0x28 or 0x2D or 0x2E or 0x5B or 0x5C or 0xA3 or 0xA5 or 0x6F or >= 0xAD and <= 0xB3 ? 1u : 0);
     [StructLayout(LayoutKind.Sequential)] private struct Input { public uint Type; public InputUnion Data; }
     [StructLayout(LayoutKind.Explicit)] private struct InputUnion { [FieldOffset(0)] public KeyboardInput Keyboard; [FieldOffset(0)] public MouseInput Mouse; }
     [StructLayout(LayoutKind.Sequential)] private struct KeyboardInput { public ushort Key, Scan; public uint Flags, Time; public nuint Extra; }

@@ -40,7 +40,8 @@ public sealed class SendKeysTaskAction : ITaskActionCompiler
     {
         AutomationTaskCompiler.ValidateInvocation(config, Descriptor); var chords = HotkeyCapabilities.Validate(config); HotkeyCapabilities.Delay(config);
         var identity = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", chords.Select(c => c.ToString())))));
-        return TaskInvocationCommands.Compile(config, Descriptor, scope, "keys:" + identity);
+        var repeat = HotkeyCapabilities.Repeat(config);
+        return TaskInvocationCommands.Compile(config, Descriptor, scope, "keys:" + identity + (repeat == 1 ? "" : ":" + repeat));
     }
     public RuleTiming Timing(TaskInvocation config) => new(minimumDuration: TimeSpan.FromSeconds(HotkeyCapabilities.Delay(config)));
 }

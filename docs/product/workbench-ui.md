@@ -91,6 +91,7 @@ Axiom
 
 - WorkbenchWindow：导航、编辑会话、未保存保护、请求期间互斥与确认流程。
 - 页面重绘先离开输入/可访问性回调，构造脱离可视树的内容和页脚，完成后一次替换 ContentControl.Content；不直接 Clear 当前页面子集合。此方式修复原生编辑回调返回期间的 UIElementCollection.Clear 崩溃，侧栏和外壳保持稳定。
+- 工具箱“按键映射”直接管理快捷键触发的按键发送任务。单键或组合键可作为触发，发送列表按顺序执行，可延迟或重复整组。新建映射保存为暂停；启用后全局占用触发键。
 - WorkbenchWindow.Keyboard：HotkeyList 的应用内组合键编辑、顺序、去重/重复和批量输入；只保存声明参数，不监听或发送系统按键。
 - WorkbenchWindow.Theme / UiThemePreference：界面配色与外观偏好；不读写规则或请求后台动作。
 - WorkbenchWindow.Activity：日期分组的摘要列表、按ID读取的二级详情、分页、刷新与七天清理；通过受权 IPC 读取，不访问数据库，不生成假历史。

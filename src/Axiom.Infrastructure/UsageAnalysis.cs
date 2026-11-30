@@ -347,7 +347,8 @@ public static class UsageAnalysis
                     DetectionCatalogIndices = detections.Select(id => capabilityOrder[id]),
                     ActionCatalogIndices = actions.Select(id => capabilityOrder[id]), index.Rows
                 }, CompactCatalogJson);
-                compact["omissions"] = compact["omissions"]!.GetValue<string>() + "两张CatalogIndices表按零基下标引用capabilities中的ID。";
+                foreach (var handledPattern in compact["handledPatterns"]!.AsArray()) handledPattern!.AsObject().Remove("status");
+                compact["omissions"] = compact["omissions"]!.GetValue<string>() + "CatalogIndices零基引用capabilities；handledPatterns均已处理。";
                 result = compact.ToJsonString(CompactCatalogJson);
             }
             while (Encoding.UTF8.GetByteCount(result) > budget && patterns.Count > 1)

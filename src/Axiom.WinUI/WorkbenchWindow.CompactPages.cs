@@ -37,6 +37,7 @@ public sealed partial class WorkbenchWindow
                 case "Steam 游戏整理": BuildSteamTool(); break;
                 case "托盘管理": BuildTrayTool(); break;
                 case "滚轮调节亮度": BuildBrightnessWheelTool(); break;
+                case "按键映射": BuildKeyMappings(); break;
                 case "定时 Hosts": BuildHostsTool(); break;
                 case Axiom.Contracts.MinecraftTool.Name: BuildMinecraftTool(); break;
             }
@@ -50,6 +51,7 @@ public sealed partial class WorkbenchWindow
             ("托盘管理", "\uE73F", "选择需要隐藏的程序托盘图标"),
             ("滚轮调节亮度", "\uE706", "用快捷键和滚轮调整亮度"),
             (Axiom.Contracts.MinecraftTool.Name, "\uE7FC", "PCL 启动时检查 Java 的 NVIDIA 呈现方法"),
+            ("按键映射", "\uE765", "把单键或组合键映射为按键序列"),
             ("定时 Hosts", "\uE774", "按检测条件更新域名解析记录")
         ];
         foreach (var entry in entries)

@@ -50,14 +50,16 @@ internal sealed class KeyboardCapabilityProvider(ShortcutAgent shortcuts) : ISes
                 return (OutcomeStatus.Rejected, "要发送的按键当前正被按住，请松开后重新触发。");
             var held = WindowsKeyboardInput.HeldModifiers(); var strokes = new List<KeyboardStroke>();
             strokes.AddRange(held.Select(k => new KeyboardStroke(k, true)));
+            var sequence = new List<KeyboardStroke>();
             foreach (var chord in chords)
             {
                 ushort[] modifiers = [.. new (ShortcutModifiers Flag, ushort Key)[] { (ShortcutModifiers.Control, 0xA2), (ShortcutModifiers.Alt, 0xA4),
                     (ShortcutModifiers.Shift, 0xA0), (ShortcutModifiers.Windows, 0x5B) }.Where(m => chord.Modifiers.HasFlag(m.Flag)).Select(m => m.Key)];
-                strokes.AddRange(modifiers.Select(k => new KeyboardStroke(k, false)));
-                strokes.Add(new(HotkeyCapabilities.VirtualKey(chord), false)); strokes.Add(new(HotkeyCapabilities.VirtualKey(chord), true));
-                strokes.AddRange(modifiers.Reverse().Select(k => new KeyboardStroke(k, true)));
+                sequence.AddRange(modifiers.Select(k => new KeyboardStroke(k, false)));
+                sequence.Add(new(HotkeyCapabilities.VirtualKey(chord), false)); sequence.Add(new(HotkeyCapabilities.VirtualKey(chord), true));
+                sequence.AddRange(modifiers.Reverse().Select(k => new KeyboardStroke(k, true)));
             }
+            for (var i = 0; i < HotkeyCapabilities.Repeat(config); i++) strokes.AddRange(sequence);
             strokes.AddRange(held.Select(k => new KeyboardStroke(k, false)));
             var result = WindowsKeyboardInput.Send(strokes, held);
             return (result.Success ? OutcomeStatus.Succeeded : OutcomeStatus.Failed, result.Reason);
