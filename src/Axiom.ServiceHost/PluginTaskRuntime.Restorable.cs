@@ -104,8 +104,13 @@ internal sealed partial class PluginTaskRuntime
             BrightnessFadeSettings.Parse(invocation.Parameters).Enabled;
         var operationTimeout = fading ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(15);
         var acquireTimeout = fading ? TimeSpan.FromSeconds(37) : TimeSpan.FromSeconds(12);
-        // This currently has one real consumer: hardware brightness primary/all selects fixed handles.
-        var selection = invocation.CapabilityId == HardwareBrightnessCapabilities.Set + ".restore" ? invocation.Parameters.GetValueOrDefault("target") : null;
+        var selection = invocation.CapabilityId switch
+        {
+            HardwareBrightnessCapabilities.Set + ".restore" => invocation.Parameters.GetValueOrDefault("target"),
+            ConditionRestoreCapabilities.TrayVisibility when invocation.Parameters.TryGetValue("versionSource", out var source) =>
+                invocation.Parameters["executable"] + "\n" + source,
+            _ => null
+        };
         var prior = PriorSettingLease(desired.Key, desired.Generation, selection, out var startPriorRelease);
         if (prior is not null)
         {

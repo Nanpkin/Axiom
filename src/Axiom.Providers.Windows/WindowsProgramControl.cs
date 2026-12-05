@@ -61,14 +61,17 @@ public static class WindowsProgramControl
         finally { foreach (var process in matches) process.Dispose(); }
     }
 
-    internal static List<Process> Matching(string path)
+    internal static List<Process> Matching(string path) => MatchingImage(Path.GetFileNameWithoutExtension(path),
+        candidate => candidate.Equals(path, StringComparison.OrdinalIgnoreCase));
+
+    internal static List<Process> MatchingImage(string processName, Func<string, bool> matchesPath)
     {
         var result = new List<Process>();
         var currentSession = Process.GetCurrentProcess().SessionId;
         var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException();
         try
         {
-            foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(path)))
+            foreach (var process in Process.GetProcessesByName(processName))
             {
                 var retained = false;
                 try
@@ -78,7 +81,7 @@ public static class WindowsProgramControl
                     var handle = process.SafeHandle;
                     var buffer = new System.Text.StringBuilder(32768); uint length = (uint)buffer.Capacity;
                     if (!QueryFullProcessImageName(handle, 0, buffer, ref length)) throw new Win32Exception(Marshal.GetLastWin32Error());
-                    if (!string.Equals(Path.GetFullPath(buffer.ToString()), path, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!matchesPath(Path.GetFullPath(buffer.ToString()))) continue;
                     if (!OpenProcessToken(handle, 8, out var ownerToken)) throw new Win32Exception(Marshal.GetLastWin32Error());
                     using (ownerToken)
                     using (var owner = new WindowsIdentity(ownerToken.DangerousGetHandle()))

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace Axiom.Providers.Windows;
 
@@ -8,7 +9,7 @@ public static partial class WindowsTrayActions
 {
     private static readonly BoundedNativeCommand RestoreCommands = new("可恢复托盘图标", TimeSpan.FromSeconds(8));
 
-    public static async Task<IRestorableSettingSession> CreateRestorableSessionAsync(string path, CancellationToken token)
+    public static async Task<IRestorableSettingSession> CreateRestorableSessionAsync(string path, CancellationToken token, string? versionSource = null)
     {
         TrayVisibilitySession? captured = null;
         (bool Success, string Reason) result;
@@ -16,11 +17,13 @@ public static partial class WindowsTrayActions
         {
             result = await RestoreCommands.RunAsync(cancellation =>
             {
-                var matches = WindowsProgramControl.Matching(path); var transferred = false;
+                var matches = string.IsNullOrEmpty(versionSource) ? WindowsProgramControl.Matching(path) : MatchVersionedTray(path, versionSource, cancellation);
+                var transferred = false;
                 try
                 {
                     if (matches.Count != 1) throw new IOException("托盘恢复要求一个已运行的目标程序实例；不等待或控制后来的实例。");
-                    captured = new(path, matches[0]);
+                    var actualPath = string.IsNullOrEmpty(versionSource) ? path : WindowsProcessIdentity.ReadImagePath(matches[0].SafeHandle.DangerousGetHandle());
+                    captured = new(path, actualPath, versionSource, matches[0]);
                     transferred = true; cancellation.ThrowIfCancellationRequested();
                     return (true, "已固定本轮程序身份并读取最初托盘可见性，尚未修改。");
                 }
@@ -37,9 +40,69 @@ public static partial class WindowsTrayActions
         throw new RestorableSettingNotAcquiredException("托盘初始基线未捕获；本轮未写入，原生资源已清理。", new IOException(result.Reason));
     }
 
+    private static List<Process> MatchVersionedTray(string path, string source, CancellationToken token)
+    {
+        var root = Path.GetDirectoryName(Path.GetDirectoryName(path));
+        if (root is null || !Path.IsPathFullyQualified(path) || !Path.IsPathFullyQualified(source) ||
+            !IsVersionedTrayPath(path, root, Path.GetFileName(path)) ||
+            !Path.GetFileName(source).Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase) ||
+            IsWithinDirectory(source, root))
+            throw new IOException("托盘版本来源必须在缓存目录之外，且与版本目标文件同名。");
+        var matches = WindowsProgramControl.MatchingImage(Path.GetFileNameWithoutExtension(path),
+            candidate => IsVersionedTrayPath(candidate, root, Path.GetFileName(path)));
+        try
+        {
+            if (matches.Count == 0) return matches;
+            var reference = TrayBinaryHash(source, token);
+            for (var index = matches.Count - 1; index >= 0; index--)
+            {
+                var candidate = matches[index];
+                var image = WindowsProcessIdentity.ReadImagePath(candidate.SafeHandle.DangerousGetHandle());
+                if (reference.SequenceEqual(TrayBinaryHash(image, token))) continue;
+                matches.RemoveAt(index);
+                candidate.Dispose();
+            }
+            return matches;
+        }
+        catch { foreach (var process in matches) process.Dispose(); throw; }
+    }
+
+    internal static bool IsVersionedTrayPath(string path, string root, string executable)
+    {
+        var parent = Path.GetDirectoryName(path);
+        if (parent is null || !string.Equals(Path.GetDirectoryName(parent), root, StringComparison.OrdinalIgnoreCase) ||
+            !Path.GetFileName(path).Equals(executable, StringComparison.OrdinalIgnoreCase)) return false;
+        var version = Path.GetFileName(parent);
+        return version.Length == 71 && version.StartsWith("sha256-", StringComparison.OrdinalIgnoreCase) &&
+            version.Skip(7).All(Uri.IsHexDigit);
+    }
+
+    private static bool IsWithinDirectory(string path, string root)
+    {
+        var relative = Path.GetRelativePath(root, path);
+        return !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
+    private static byte[] TrayBinaryHash(string path, CancellationToken token)
+    {
+        for (string? part = path; part is not null; part = Path.GetDirectoryName(part))
+        {
+            token.ThrowIfCancellationRequested();
+            if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("版本托盘路径包含重解析点，无法核验文件归属。");
+        }
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Length is <= 0 or > 32 * 1024 * 1024) throw new IOException("版本托盘文件大小超出核验范围。");
+        var hash = SHA256.HashData(file);
+        token.ThrowIfCancellationRequested();
+        return hash;
+    }
+
     private sealed class TrayVisibilitySession : SerializedRestorableSettingSession
     {
         private readonly string path;
+        private readonly string configuredPath;
+        private readonly string? versionSource;
         private readonly Process process;
         private readonly DateTime created;
         private readonly string sid;
@@ -54,9 +117,9 @@ public static partial class WindowsTrayActions
         private string? hideDetail;
         private CancellationToken currentToken;
 
-        internal TrayVisibilitySession(string path, Process process) : base(RestoreCommands)
+        internal TrayVisibilitySession(string configuredPath, string path, string? versionSource, Process process) : base(RestoreCommands)
         {
-            this.path = path; this.process = process;
+            this.configuredPath = configuredPath; this.path = path; this.versionSource = versionSource; this.process = process;
             created = process.StartTime.ToUniversalTime(); session = process.SessionId;
             sid = WindowsProcessIdentity.ReadOwnerSid(process.SafeHandle.DangerousGetHandle());
             WindowsTrayEvents? tray = null; Process? explorer = null;
@@ -99,7 +162,8 @@ public static partial class WindowsTrayActions
 
         protected override RestorableSettingResult ApplyCore(IReadOnlyDictionary<string, string> parameters, CancellationToken token)
         {
-            if (!Path.GetFullPath(parameters["executable"].Trim()).Equals(path, StringComparison.OrdinalIgnoreCase))
+            if (!Path.GetFullPath(parameters["executable"].Trim()).Equals(configuredPath, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(parameters.GetValueOrDefault("versionSource") ?? "", versionSource ?? "", StringComparison.OrdinalIgnoreCase))
             { RelinquishCore(); return new(false, "托盘目标路径变化，未操作替代程序。", false); }
             currentToken = token;
             var result = visibility.Apply(true, token);

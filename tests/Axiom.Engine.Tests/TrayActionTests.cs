@@ -13,6 +13,18 @@ public sealed class TrayActionTests
 {
     public TrayActionTests() => IconWindow.CleanupHistoricalRegistrations();
 
+    [Fact]
+    public void VersionedTrayAcceptsOnlySameRootAndExecutableWithAFullHashDirectory()
+    {
+        var root = @"C:\Cache\Tray";
+        var generation = "sha256-" + new string('a', 64);
+        Assert.True(WindowsTrayActions.IsVersionedTrayPath(Path.Combine(root, generation, "SAMPLE.exe"), root, "Sample.exe"));
+        Assert.False(WindowsTrayActions.IsVersionedTrayPath(Path.Combine(root + "Other", generation, "Sample.exe"), root, "Sample.exe"));
+        Assert.False(WindowsTrayActions.IsVersionedTrayPath(Path.Combine(root, generation, "nested", "Sample.exe"), root, "Sample.exe"));
+        Assert.False(WindowsTrayActions.IsVersionedTrayPath(Path.Combine(root, generation, "Other.exe"), root, "Sample.exe"));
+        Assert.False(WindowsTrayActions.IsVersionedTrayPath(Path.Combine(root, generation[..^1], "Sample.exe"), root, "Sample.exe"));
+    }
+
     [Fact(Timeout = 15000)]
     public async Task OrdinaryHideSkipsExitedOriginalButNotLiveOrUncertainOwners()
     {

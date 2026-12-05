@@ -25,6 +25,22 @@ public sealed class RestoreSwitchTests
             new(detectionId, 1, ImmutableDictionary<string, string>.Empty.Add("processes", "example.exe")), action));
         return editor;
     }
+
+    [Fact]
+    public void VersionedTrayUsesTheSameResourceAcrossCacheGenerations()
+    {
+        var editor = Editor(TrayCapabilities.Show, BluetoothDeviceCapabilities.Connected);
+        editor.SwitchRestore(Catalog);
+        var parameters = editor.Action!.Parameters.SetItem("executable", $@"C:\Cache\sha256-{new string('a', 64)}\Sample.exe")
+            .SetItem("versionSource", @"C:\Installed\Sample.exe");
+        var original = editor.Action with { Parameters = parameters };
+        var updated = original with { Parameters = parameters.SetItem("executable", $@"C:\Cache\sha256-{new string('b', 64)}\Sample.exe") };
+        ConditionRestoreCapabilities.Validate(original); ConditionRestoreCapabilities.Validate(updated);
+        Assert.Equal(ConditionRestoreCapabilities.ResourceId(original), ConditionRestoreCapabilities.ResourceId(updated));
+        Assert.Equal(@"c:\installed\sample.exe", RestorableSettingInvocations.Normalize(original).Parameters["versionSource"]);
+        Assert.Throws<ArgumentException>(() => ConditionRestoreCapabilities.Validate(original with { Parameters = parameters.SetItem("versionSource", @"C:\Installed\Other.exe") }));
+        Assert.Throws<ArgumentException>(() => ConditionRestoreCapabilities.Validate(original with { Parameters = parameters.SetItem("executable", @"C:\Cache\current\Sample.exe") }));
+    }
     [Fact]
     public void AllNinePairsSwitchToRealDesiredActionsAndBackWithoutLosingSharedValues()
     {

@@ -31,7 +31,7 @@ internal sealed class GameHdrAgent : IAsyncDisposable
             new RestorableSettingCapabilityProvider(ConditionRestoreCapabilities.PowerScheme, (_, token) => WindowsPowerScheme.CreateRestorableSessionAsync(token), ConditionRestoreCapabilities.Validate, ConditionRestoreCapabilities.ResourceId),
             new RestorableSettingCapabilityProvider(ConditionRestoreCapabilities.ProgramPriority, (parameters, token) => WindowsProgramPriority.CreateRestorableSessionAsync(ExecutablePaths.ValidatePath(parameters["executable"]), token), ConditionRestoreCapabilities.Validate, ConditionRestoreCapabilities.ResourceId),
             new RestorableSettingCapabilityProvider(ConditionRestoreCapabilities.WindowState, (parameters, token) => WindowsWindowActions.CreateRestorableSessionAsync(ExecutablePaths.ValidatePath(parameters["executable"]), token), ConditionRestoreCapabilities.Validate, ConditionRestoreCapabilities.ResourceId),
-            new RestorableSettingCapabilityProvider(ConditionRestoreCapabilities.TrayVisibility, (parameters, token) => WindowsTrayActions.CreateRestorableSessionAsync(ExecutablePaths.ValidatePath(parameters["executable"]), token), ConditionRestoreCapabilities.Validate, ConditionRestoreCapabilities.ResourceId)], new BrightnessWheelAgent(shortcuts, sid));
+            new RestorableSettingCapabilityProvider(ConditionRestoreCapabilities.TrayVisibility, (parameters, token) => WindowsTrayActions.CreateRestorableSessionAsync(ExecutablePaths.ValidatePath(parameters["executable"]), token, parameters.GetValueOrDefault("versionSource")), ConditionRestoreCapabilities.Validate, ConditionRestoreCapabilities.ResourceId)], new BrightnessWheelAgent(shortcuts, sid));
     }
 
     public async Task RunAsync()

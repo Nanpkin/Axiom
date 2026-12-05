@@ -22,6 +22,8 @@ public static class RestorableSettingInvocations
         ValidateLease(invocation);
         var parameters = invocation.Parameters.SetItem("delaySeconds", "0");
         if (parameters.TryGetValue("executable", out var path)) parameters = parameters.SetItem("executable", ExecutablePaths.ValidatePath(path).ToLowerInvariant());
+        if (invocation.CapabilityId == ConditionRestoreCapabilities.TrayVisibility && parameters.TryGetValue("versionSource", out var source))
+            parameters = source.Length == 0 ? parameters.Remove("versionSource") : parameters.SetItem("versionSource", ExecutablePaths.ValidatePath(source).ToLowerInvariant());
         if (invocation.CapabilityId == "audio.playback.restore" && parameters.GetValueOrDefault("operation") != "volume") parameters = parameters.SetItem("percent", "0");
         return invocation with { Parameters = parameters };
     }
