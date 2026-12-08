@@ -72,11 +72,7 @@ public static class ConditionRestoreCapabilities
             var validatedPath = ExecutablePaths.ValidatePath(path);
             if (invocation.Parameters.GetValueOrDefault("versionSource") is { Length: > 0 } source)
             {
-                if (source.Length > 1024 || source.Any(char.IsControl) ||
-                    !Path.GetFileName(ExecutablePaths.ValidatePath(source).Replace('\\', '/')).Equals(
-                        Path.GetFileName(validatedPath.Replace('\\', '/')), StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException("版本来源必须是安装目录中与目标同名的完整 exe 路径。");
-                VersionedTrayResource(validatedPath);
+                ValidateTrayVersionSource(validatedPath, source);
             }
         }
         else throw new ArgumentException("未注册此条件恢复设置。");
@@ -90,6 +86,15 @@ public static class ConditionRestoreCapabilities
         ProgramPriority or WindowState or TrayVisibility => ExecutablePaths.ValidatePath(invocation.Parameters["executable"]).ToLowerInvariant(),
         _ => throw new ArgumentException("条件恢复资源无效。")
     };
+
+    internal static void ValidateTrayVersionSource(string path, string source)
+    {
+        if (source.Length > 1024 || source.Any(char.IsControl) ||
+            !Path.GetFileName(ExecutablePaths.ValidatePath(source).Replace('\\', '/')).Equals(
+                Path.GetFileName(path.Replace('\\', '/')), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("版本来源必须是安装目录中与目标同名的完整 exe 路径。");
+        VersionedTrayResource(path);
+    }
 
     private static string VersionedTrayResource(string path)
     {

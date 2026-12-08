@@ -136,6 +136,22 @@ public sealed class ProgramPluginTests
             { Parameters = close.Action.Parameters.Add("trayExecutable", @"C:\Apps\TrayOwner.exe") }));
     }
     [Fact]
+    public void StartupTrayVersionSourceKeepsLauncherAndVerifiedTrayTargetSeparate()
+    {
+        var (compiler, task) = Configure();
+        var target = $@"C:\Cache\Tray\sha256-{new string('a', 64)}\TrayOwner.exe";
+        var action = task.Action with { Parameters = task.Action.Parameters.SetItem("hideTrayIcon", "true")
+            .SetItem("trayExecutable", target).SetItem("trayVersionSource", @"C:\Installed\TrayOwner.exe") };
+        Assert.Equal(@"C:\Apps\target.exe", ProgramCapabilities.Validate(action));
+        Assert.Equal(target, ProgramCapabilities.TrayTarget(action));
+        compiler.Compile(task with { Action = action }, "owner", Scope);
+        Assert.Throws<ArgumentException>(() => ProgramCapabilities.Validate(action with
+            { Parameters = action.Parameters.SetItem("trayVersionSource", @"C:\Installed\Other.exe") }));
+        Assert.Throws<ArgumentException>(() => ProgramCapabilities.Validate(action with
+            { Parameters = action.Parameters.SetItem("trayExecutable", @"C:\Cache\Tray\TrayOwner.exe") }));
+        Assert.Equal("", ProgramCapabilities.Value(action with { Parameters = action.Parameters.Remove("trayVersionSource") }, "trayVersionSource"));
+    }
+    [Fact]
     public void StartupTrayTargetImportKeepsEmptyDefaultAndOnlyResolvesObservedAliases()
     {
         var (compiler, task) = Configure();

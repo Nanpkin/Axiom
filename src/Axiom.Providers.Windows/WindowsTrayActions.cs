@@ -118,26 +118,33 @@ public static partial class WindowsTrayActions
             skipped > 0 ? $"{skipped} 个程序无法核对权限或图标归属，未列入可选名单。" : null);
     }
     public static async Task<ProgramControlResult> HideAsync(string path, TimeSpan wait, CancellationToken token,
-        TimeSpan registrationQuietPeriod = default, bool removeOnUnconfirmedHide = false)
+        TimeSpan registrationQuietPeriod = default, bool removeOnUnconfirmedHide = false, string? versionSource = null)
     {
         if (wait < TimeSpan.FromSeconds(1) || wait > TimeSpan.FromSeconds(120)) throw new ArgumentOutOfRangeException(nameof(wait));
-        if (!File.Exists(path)) return new(false, "目标程序不存在，请重新选择路径。");
+        var followVersion = !string.IsNullOrEmpty(versionSource);
+        if (!File.Exists(followVersion ? versionSource! : path))
+            return new(false, followVersion ? "托盘安装版本来源不存在，请重新选择路径。" : "目标程序不存在，请重新选择路径。");
         token.ThrowIfCancellationRequested();
         using var notifications = new WindowsTrayEvents();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token); deadline.CancelAfter(wait);
         HashSet<(nint Window, uint Id, Guid Guid)>? observed = null;
         long observedAt = 0;
+        List<Process> Match() => followVersion ? MatchVersionedTray(path, versionSource!, token) : WindowsProgramControl.Matching(path);
+        string Target(List<Process> matches) => followVersion && matches.Count == 1
+            ? WindowsProcessIdentity.ReadImagePath(matches[0].SafeHandle.DangerousGetHandle()) : path;
         try
         {
             while (true)
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 // The appearance deadline must not turn a partially executed native operation into a no-op.
-                var matches = WindowsProgramControl.Matching(path);
+                var matches = Match();
                 var remainingQuiet = TimeSpan.Zero;
                 try
                 {
-                    var visible = matches.Count == 0 ? [] : FindActive(path, ReadRegistrations(), matches, token);
+                    if (followVersion && matches.Count > 1) return new(false, "存在多个符合版本校验的托盘进程，无法确认唯一目标。");
+                    var target = Target(matches);
+                    var visible = matches.Count == 0 ? [] : FindActive(target, ReadRegistrations(), matches, token);
                     if (visible.Length == 0)
                     {
                         observed = null;
@@ -156,7 +163,7 @@ public static partial class WindowsTrayActions
                             remainingQuiet = registrationQuietPeriod - Stopwatch.GetElapsedTime(observedAt);
                         }
                         if (remainingQuiet <= TimeSpan.Zero)
-                            return await SetVisibilityAsync(path, visible, matches, false, notifications, token, removeOnUnconfirmedHide: removeOnUnconfirmedHide);
+                            return await SetVisibilityAsync(target, visible, matches, false, notifications, token, removeOnUnconfirmedHide: removeOnUnconfirmedHide);
                     }
                 }
                 finally { foreach (var process in matches) process.Dispose(); }
@@ -177,13 +184,15 @@ public static partial class WindowsTrayActions
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
         {
             token.ThrowIfCancellationRequested();
-            var matches = WindowsProgramControl.Matching(path);
+            var matches = Match();
             try
             {
-                var registered = matches.Count == 0 ? [] : FindRegistered(path, ReadRegistrations(), matches, token);
+                if (followVersion && matches.Count > 1) return new(false, "存在多个符合版本校验的托盘进程，无法确认唯一目标。");
+                var target = Target(matches);
+                var registered = matches.Count == 0 ? [] : FindRegistered(target, ReadRegistrations(), matches, token);
                 // A late icon can be present even when Explorer delivered no usable event.
                 var visible = registered.Where(i => i.Visibility == IconVisibility.Visible).Select(i => i.Identity).ToArray();
-                if (visible.Length > 0) return await SetVisibilityAsync(path, visible, matches, false, notifications, token, removeOnUnconfirmedHide: removeOnUnconfirmedHide);
+                if (visible.Length > 0) return await SetVisibilityAsync(target, visible, matches, false, notifications, token, removeOnUnconfirmedHide: removeOnUnconfirmedHide);
                 return new(true, registered.Length > 0 ? "已确认目标托盘图标仍处于隐藏状态，无需修改。" : "未发现可识别图标，无需处理。")
                 { Skipped = true, TrayHiddenConfirmed = registered.Length > 0 };
             }

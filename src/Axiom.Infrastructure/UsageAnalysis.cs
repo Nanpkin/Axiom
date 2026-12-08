@@ -331,12 +331,12 @@ public static class UsageAnalysis
             var compact = JsonNode.Parse(result)!.AsObject();
             compact.Remove("combinations");
             compact["combinationIndex"] = JsonSerializer.SerializeToNode(index, CompactCatalogJson);
-            compact["omissions"] = "无本机身份/完整事件；至多6模式/3证据/12已处理。缺省说明/提示空，默认值/上下限/分组null，标记默认false。combinationIndex含完整ID表；Rows零基索引：首项检测、余项动作；全部组合保留。";
+            compact["omissions"] = "无本机身份。缺省说明/提示为空，默认值/上下限/分组null，标记默认false。Rows零基索引：[检测,动作…]；全部组合保留。";
             // All observed objects are applications; keep every ID while stating
             // that repeated default once, only in the existing tightest tier.
             foreach (var item in compact["objects"]!.AsArray()) item!.AsObject().Remove("kind");
             compact["omissions"] = compact["omissions"]!.GetValue<string>() + "objects仅列id，类型均application。";
-            compact["omissions"] = compact["omissions"]!.GetValue<string>() + "SupportsRunConditions缺省true；按原优先级删尾部候选至至少1项；能力/参数/组合/已处理不删。";
+            compact["omissions"] = compact["omissions"]!.GetValue<string>() + "SupportsRunConditions缺省true。";
             result = compact.ToJsonString(CompactCatalogJson);
             var patterns = compact["patterns"]!.AsArray();
             if (Encoding.UTF8.GetByteCount(result) > budget)
@@ -348,7 +348,7 @@ public static class UsageAnalysis
                     ActionCatalogIndices = actions.Select(id => capabilityOrder[id]), index.Rows
                 }, CompactCatalogJson);
                 foreach (var handledPattern in compact["handledPatterns"]!.AsArray()) handledPattern!.AsObject().Remove("status");
-                compact["omissions"] = compact["omissions"]!.GetValue<string>() + "CatalogIndices零基引用capabilities；handledPatterns均已处理。";
+                compact["omissions"] = compact["omissions"]!.GetValue<string>() + "CatalogIndices零基引用capabilities。";
                 result = compact.ToJsonString(CompactCatalogJson);
             }
             while (Encoding.UTF8.GetByteCount(result) > budget && patterns.Count > 1)

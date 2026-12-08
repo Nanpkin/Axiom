@@ -26,7 +26,9 @@ public static class ProgramCapabilities
             new("removeUnhiddenTray", "隐藏未生效时移除原图标注册", TaskFieldKind.Boolean, false,
                 "仅用于启动后隐藏。Windows 接受隐藏但仍显示原图标时，移除该注册；再次显示需要程序响应托盘重建通知。", "false", 5, [], Group: "更多选项"),
             new("trayExecutable", "托盘所属程序（可选）", TaskFieldKind.FilePath, false,
-                "留空使用所启动程序；启动器与托盘程序不同时，明确选择实际托盘程序的完整 .exe 路径，不自动推断。仅开启启动后隐藏托盘时执行。", "", 1024, [], Group: "更多选项", BrowseLocalPath: true)]
+                "留空使用所启动程序；启动器与托盘程序不同时，明确选择实际托盘程序的完整 .exe 路径，不自动推断。仅开启启动后隐藏托盘时执行。", "", 1024, [], Group: "更多选项", BrowseLocalPath: true),
+            new("trayVersionSource", "托盘安装目录中的同名程序（可选）", TaskFieldKind.FilePath, false,
+                "托盘目标位于 sha256-版本目录时，可核验同一缓存根中与此安装文件内容一致的运行实例。", "", 1024, [], Group: "更多选项", BrowseLocalPath: true)]
         : [new("executable", "目标程序", TaskFieldKind.ExecutableSelection, true,
             "可批量选择或输入最多 32 个本机程序的完整 .exe 路径；关闭选项应用于每个目标。", null, ExecutablePaths.MaximumTextLength, []), Delay,
             new("mode", "关闭方式", TaskFieldKind.Choice, true, "正常关闭会请求窗口退出；强制结束可能丢失未保存内容。", "graceful", 16,
@@ -66,6 +68,8 @@ public static class ProgramCapabilities
         var paths = config.CapabilityId == "program.start" ? [ExecutablePaths.ValidatePath(Value(config, "executable"))] : ExecutablePaths.Parse(Value(config, "executable"));
         if (config.CapabilityId == "program.start" && Value(config, "trayExecutable") is { Length: > 0 } trayPath)
             _ = ExecutablePaths.ValidatePath(trayPath);
+        if (config.CapabilityId == "program.start" && Value(config, "trayVersionSource") is { Length: > 0 } source)
+            ConditionRestoreCapabilities.ValidateTrayVersionSource(TrayTarget(config), source);
         if (config.CapabilityId == "program.start" && Number(config, "startupProtectionSeconds") % 1 != 0)
             throw new ArgumentException("启动保护时长必须为整数秒。");
         if (config.CapabilityId == "program.start" && Value(config, "workingDirectory") is { Length: > 0 } directory &&
