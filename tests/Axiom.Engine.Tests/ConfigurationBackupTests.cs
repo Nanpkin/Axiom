@@ -61,6 +61,32 @@ public sealed class ConfigurationBackupTests
     }
 
     [Fact]
+    public async Task LegacyTaskJsonKeepsItsShapeAcrossSaveExportAndRestore()
+    {
+        using var fixture = new Fixture();
+        var task = MinecraftTool.Configure("PCL2.exe", true, 0);
+        using (var store = new SqliteAutomationTaskStore(fixture.FilePath("tasks")))
+            await store.SaveAsync(task, default);
+
+        void CheckStorage()
+        {
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = fixture.FilePath("tasks"), Pooling = false }.ToString());
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT configuration FROM automation_tasks";
+            var json = Assert.IsType<string>(command.ExecuteScalar());
+            Assert.DoesNotContain("\"RunConditions\":", json);
+            Assert.Contains("\"TimeWindow\":null", json);
+        }
+        CheckStorage();
+        var bytes = fixture.Backup.Export();
+        Assert.DoesNotContain("\"RunConditions\":", Encoding.UTF8.GetString(bytes));
+        fixture.Backup.ApplyOffline(fixture.Backup.Preview(bytes, _ => { }));
+        CheckStorage();
+    }
+
+    [Fact]
     public async Task RestoringAfterDeletionOrReplacementNeverReusesAStaleTaskVersion()
     {
         using var fixture = new Fixture();

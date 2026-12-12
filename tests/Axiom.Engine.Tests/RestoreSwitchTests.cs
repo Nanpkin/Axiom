@@ -121,14 +121,23 @@ public sealed class RestoreSwitchTests
         Assert.Equal(ConditionRestoreCapabilities.PowerScheme, editor.Action!.CapabilityId);
     }
     [Fact]
-    public void OlderCatalogAndUnsupportedActionsHaveNoPretendRestoreSwitch()
+    public async Task OlderCatalogAndUnsupportedActionsHaveNoPretendRestoreSwitch()
     {
         var editor = Editor(WindowCapabilities.Close);
         Assert.Null(editor.RestoreAlternative(Catalog));
         editor = Editor(BuiltInBrightnessCapabilities.Set);
         var older = Catalog with { Capabilities = [.. Catalog.Capabilities.Select(c => c with { OriginalActionId = null })] };
         Assert.Null(editor.RestoreAlternative(older)); Assert.False(editor.CanSwitchRestore(older));
-        Assert.DoesNotContain("OriginalActionId", JsonSerializer.Serialize(Catalog.Capabilities.Single(c => c.Id == WindowCapabilities.Close)));
+        using var wire = new MemoryStream();
+        var snapshot = Catalog with { Capabilities = [Catalog.Capabilities.Single(c => c.Id == WindowCapabilities.Close)] };
+        await AutomationProtocol.WriteAsync(wire, new(1, "snapshot", "test", Snapshot: snapshot), default);
+        Assert.DoesNotContain("OriginalActionId", System.Text.Encoding.UTF8.GetString(wire.ToArray(), sizeof(int), (int)wire.Length - sizeof(int)));
+        var supported = Catalog.Capabilities.First(c => c.OriginalActionId is not null);
+        wire.SetLength(0);
+        await AutomationProtocol.WriteAsync(wire, new(1, "snapshot", "test", Snapshot: Catalog with { Capabilities = [supported] }), default);
+        wire.Position = 0;
+        var received = await AutomationProtocol.ReadAsync(wire, default);
+        Assert.Equal(supported.OriginalActionId, Assert.Single(received.Snapshot!.Capabilities).OriginalActionId);
     }
     [Fact]
     public void BluetoothTrayShowCanEnableRestoreAndKeepTheSameRuleAndLocalParameters()

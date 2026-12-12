@@ -116,7 +116,7 @@ public sealed partial class ConfigurationBackup
                 restored = restored with { Detection = item.Detection with
                     { Parameters = item.Detection.Parameters.SetItem("settings", JsonSerializer.Serialize(settings)) } };
             }
-            Run("INSERT INTO main.automation_tasks(id,version,configuration) VALUES($0,$1,$2)", item.Id, version, JsonSerializer.Serialize(restored));
+            Run("INSERT INTO main.automation_tasks(id,version,configuration) VALUES($0,$1,$2)", item.Id, version, SqliteAutomationTaskStore.EncodeTask(restored));
         }
         if (data.Tasks.Any(t => t.SchemaVersion >= 3)) Run("PRAGMA main.user_version=4");
         Run("INSERT INTO main.game_mode(id,configuration) VALUES(1,$0)", JsonSerializer.Serialize(data.Game));

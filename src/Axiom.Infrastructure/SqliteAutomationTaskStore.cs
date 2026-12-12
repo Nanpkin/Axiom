@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Axiom.Contracts;
 using Axiom.Domain;
 using Microsoft.Data.Sqlite;
 
@@ -7,7 +8,12 @@ namespace Axiom.Infrastructure;
 // Capability parameters are versioned JSON, independent of plugin-specific columns.
 public sealed partial class SqliteAutomationTaskStore : IDisposable
 {
-    private static readonly JsonSerializerOptions TaskJson = new() { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
+    private static readonly JsonSerializerOptions TaskJson = new()
+    {
+        TypeInfoResolver = AutomationJson.CreateResolver(),
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+    };
+    internal static string EncodeTask(AutomationTask task) => JsonSerializer.Serialize(task, TaskJson);
     private readonly SqliteConnection connection;
     private readonly SemaphoreSlim gate = new(1, 1);
     public SqliteAutomationTaskStore(string path)
@@ -89,7 +95,7 @@ public sealed partial class SqliteAutomationTaskStore : IDisposable
             }
             var saved = task with { Version = current == 0 ? NextCreatedVersion(tx, task.Id) : checked(current + 1) };
             cmd.CommandText = "INSERT INTO automation_tasks VALUES($id,$version,$config) ON CONFLICT(id) DO UPDATE SET version=$version,configuration=$config;";
-            cmd.Parameters.AddWithValue("$version", saved.Version); cmd.Parameters.AddWithValue("$config", JsonSerializer.Serialize(saved)); cmd.ExecuteNonQuery();
+            cmd.Parameters.AddWithValue("$version", saved.Version); cmd.Parameters.AddWithValue("$config", EncodeTask(saved)); cmd.ExecuteNonQuery();
             if (task.SchemaVersion >= 3) { cmd.CommandText = "PRAGMA user_version;"; var version = Convert.ToInt32(cmd.ExecuteScalar()); cmd.CommandText = "PRAGMA user_version=" + Math.Max(version, task.SchemaVersion) + ";"; cmd.ExecuteNonQuery(); }
             token.ThrowIfCancellationRequested(); tx.Commit(); return saved;
         }

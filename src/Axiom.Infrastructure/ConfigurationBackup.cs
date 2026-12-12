@@ -24,6 +24,7 @@ public sealed partial class ConfigurationBackup(string directory)
 
     private static readonly JsonSerializerOptions Strict = new()
     {
+        TypeInfoResolver = AutomationJson.CreateResolver(),
         Encoder = JavaScriptEncoder.Create(UnicodeRanges.All), AllowDuplicateProperties = false,
         RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
