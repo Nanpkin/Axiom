@@ -21,6 +21,17 @@ public sealed partial class SqliteAutomationTaskStore : IDisposable
         if (storedVersion > 4) { connection.Dispose(); throw new InvalidDataException("任务数据库版本较新，请更新 Axiom。"); }
         cmd.CommandText = "PRAGMA busy_timeout=2000; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS automation_tasks(id TEXT PRIMARY KEY, version INTEGER NOT NULL, configuration TEXT NOT NULL); CREATE TABLE IF NOT EXISTS host_startup(id INTEGER PRIMARY KEY CHECK(id=1), boot_id INTEGER NOT NULL); PRAGMA user_version=" + Math.Max(2, storedVersion) + ";";
         cmd.ExecuteNonQuery();
+        // Fixed-ID tools can be recreated in the same engine session. Preserve only the
+        // revision, including when an offline restore deletes several rows at once.
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS deleted_task_versions(id TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS remember_task_version AFTER DELETE ON automation_tasks
+            BEGIN
+                INSERT INTO deleted_task_versions(id,version) VALUES(OLD.id,OLD.version)
+                ON CONFLICT(id) DO UPDATE SET version=max(version,excluded.version);
+            END;
+            """;
+        cmd.ExecuteNonQuery();
         CreateWindowOnceAttempts();
         CreateGameModeSettings();
     }
@@ -53,6 +64,14 @@ public sealed partial class SqliteAutomationTaskStore : IDisposable
         }
         finally { gate.Release(); }
     }
+    internal static long NextCreatedVersion(SqliteTransaction tx, string id)
+    {
+        using var cmd = tx.Connection!.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT version FROM main.deleted_task_versions WHERE id=$id;";
+        cmd.Parameters.AddWithValue("$id", id);
+        return checked(Convert.ToInt64(cmd.ExecuteScalar() ?? 0L) + 1);
+    }
     public async Task<AutomationTask> SaveAsync(AutomationTask task, CancellationToken token)
     {
         TaskDetectionExpressions.ValidateTask(task);
@@ -68,7 +87,7 @@ public sealed partial class SqliteAutomationTaskStore : IDisposable
                 cmd.CommandText = "SELECT COUNT(*) FROM automation_tasks;";
                 if (Convert.ToInt64(cmd.ExecuteScalar()) >= AutomationTaskLimits.MaximumTasks) throw new InvalidOperationException("最多保存 128 个扩展任务。");
             }
-            var saved = task with { Version = checked(current + 1) };
+            var saved = task with { Version = current == 0 ? NextCreatedVersion(tx, task.Id) : checked(current + 1) };
             cmd.CommandText = "INSERT INTO automation_tasks VALUES($id,$version,$config) ON CONFLICT(id) DO UPDATE SET version=$version,configuration=$config;";
             cmd.Parameters.AddWithValue("$version", saved.Version); cmd.Parameters.AddWithValue("$config", JsonSerializer.Serialize(saved)); cmd.ExecuteNonQuery();
             if (task.SchemaVersion >= 3) { cmd.CommandText = "PRAGMA user_version;"; var version = Convert.ToInt32(cmd.ExecuteScalar()); cmd.CommandText = "PRAGMA user_version=" + Math.Max(version, task.SchemaVersion) + ";"; cmd.ExecuteNonQuery(); }

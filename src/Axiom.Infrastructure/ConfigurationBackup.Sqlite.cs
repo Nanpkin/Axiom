@@ -107,7 +107,17 @@ public sealed partial class ConfigurationBackup
         Run("DELETE FROM main.automation_tasks; DELETE FROM main.game_mode; DELETE FROM hdr.game_hdr_rules; " +
             "DELETE FROM drafts.rule_drafts; DELETE FROM groupsdb.process_groups; DELETE FROM groupsdb.steam_tool; DELETE FROM keysdb.shortcuts;");
         foreach (var item in data.Tasks)
-            Run("INSERT INTO main.automation_tasks(id,version,configuration) VALUES($0,$1,$2)", item.Id, item.Version, JsonSerializer.Serialize(item));
+        {
+            var version = Math.Max(item.Version, SqliteAutomationTaskStore.NextCreatedVersion(tx, item.Id));
+            var restored = item with { Version = version };
+            if (item.Id == BrightnessWheelTool.TaskId && version != item.Version)
+            {
+                var settings = Parse<BrightnessWheelSettings>(item.Detection.Parameters["settings"]) with { Version = version };
+                restored = restored with { Detection = item.Detection with
+                    { Parameters = item.Detection.Parameters.SetItem("settings", JsonSerializer.Serialize(settings)) } };
+            }
+            Run("INSERT INTO main.automation_tasks(id,version,configuration) VALUES($0,$1,$2)", item.Id, version, JsonSerializer.Serialize(restored));
+        }
         if (data.Tasks.Any(t => t.SchemaVersion >= 3)) Run("PRAGMA main.user_version=4");
         Run("INSERT INTO main.game_mode(id,configuration) VALUES(1,$0)", JsonSerializer.Serialize(data.Game));
         foreach (var item in data.Hdr)

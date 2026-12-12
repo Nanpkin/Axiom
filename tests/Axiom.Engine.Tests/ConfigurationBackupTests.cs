@@ -61,6 +61,34 @@ public sealed class ConfigurationBackupTests
     }
 
     [Fact]
+    public async Task RestoringAfterDeletionOrReplacementNeverReusesAStaleTaskVersion()
+    {
+        using var fixture = new Fixture();
+        var empty = fixture.Backup.Export();
+        await fixture.Seed();
+        var original = MinecraftTool.Configure("PCL2.exe", true, 0);
+        using (var store = new SqliteAutomationTaskStore(fixture.FilePath("tasks")))
+        {
+            var saved = await store.SaveAsync(original, default);
+            await store.DeleteAsync(saved.Id, saved.Version, default);
+        }
+        using (var reopened = new SqliteAutomationTaskStore(fixture.FilePath("tasks")))
+            Assert.Equal(2, (await reopened.SaveAsync(original, default)).Version);
+        var snapshot = fixture.Backup.Export();
+        fixture.Backup.ApplyOffline(fixture.Backup.Preview(empty, _ => { }));
+        Assert.DoesNotContain(original.Id, Encoding.UTF8.GetString(fixture.Backup.Export()));
+        fixture.Backup.ApplyOffline(fixture.Backup.Preview(snapshot, _ => { }));
+        using var restored = new SqliteAutomationTaskStore(fixture.FilePath("tasks"));
+        var tasks = await restored.ListAsync();
+        Assert.Equal(3, tasks.Single(t => t.Id == original.Id).Version);
+        var wheel = tasks.Single(t => t.Id == BrightnessWheelTool.TaskId);
+        Assert.Equal(2, wheel.Version);
+        Assert.Equal(wheel.Version, JsonSerializer.Deserialize<BrightnessWheelSettings>(wheel.Detection.Parameters["settings"])!.Version);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restored.DeleteAsync(original.Id, 2, default));
+        Assert.Equal(4, (await restored.SaveAsync(original with { Version = 3 }, default)).Version);
+    }
+
+    [Fact]
     public async Task PreviewIsReadOnlyAndRestorePausesTasksAndPreservesLocalHistory()
     {
         using var source = new Fixture(); using var target = new Fixture();
