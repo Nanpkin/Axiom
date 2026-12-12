@@ -33,9 +33,15 @@ public sealed partial class WorkbenchWindow
     {
         var button = Action("刷新"); button.Click += async (_, _) => await RefreshAsync(); return button;
     }
+    private TextBlock? behaviorSummary;
+    private void UpdateBehaviorSummary()
+    {
+        if (editing && behaviorSummary is not null)
+            behaviorSummary.Text = RuleBehaviorSummary.Describe(editor, status, reachable);
+    }
     private void BuildEditor()
     {
-        var back = Action("← 返回任务列表"); back.Click += async (_, _) => { if (!await ConfirmDiscardAsync()) return; editing = false; notice.IsOpen = false; Render(); }; content.Children.Add(back);
+        var back = Action("← " + route.ReturnLabel); back.Click += async (_, _) => await CancelEditorAsync(); content.Children.Add(back);
         var name = new TextBox { Header = "任务名称", PlaceholderText = "为这个任务起一个容易识别的名字", MaxLength = 120, Text = editor.Title };
         name.TextChanged += (_, _) => editor.Title = name.Text; content.Children.Add(name);
         var detectionHost = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -54,7 +60,11 @@ public sealed partial class WorkbenchWindow
             save.Content = check ? "核对保存结果" : copy ? "另存为暂停任务" : "保存任务";
             save.IsEnabled = check || EditorCanSave;
         }
-        enabled.Toggled += (_, _) => { if (!editor.RequiresCopy) editor.Paused = !enabled.IsOn; };
+        enabled.Toggled += (_, _) =>
+        {
+            if (!editor.RequiresCopy) editor.Paused = !enabled.IsOn;
+            UpdateBehaviorSummary();
+        };
         UpdateSave();
         var behavior = Column(12); behavior.Children.Add(Text("运行设置", 18, Ink, true));
         var actionDescriptor = FindCapability(editor.Action, TaskCapabilityKind.Action);
@@ -79,6 +89,7 @@ public sealed partial class WorkbenchWindow
             warningDetails.Visibility = string.IsNullOrWhiteSpace(warningText.Text) ? Visibility.Collapsed : Visibility.Visible;
             UpdateSave();
             UpdateTimeWindow();
+            UpdateBehaviorSummary();
         }
         void BuildActions() => actionHost.Content = BuildCapabilitySection(TaskCapabilityKind.Action,
             HostsEditor ? "Hosts 与 DNS 设置" : "执行什么", "选择条件满足后要执行的动作。", editor.Action, SelectionChanged, HostsEditor);
@@ -91,8 +102,18 @@ public sealed partial class WorkbenchWindow
         behavior.Children.Add(explanation);
         behavior.Children.Add(warningDetails);
         content.Children.Add(Card(behavior));
+        if (!HostsEditor)
+        {
+            var preview = Column(6);
+            preview.Children.Add(Text("这条规则会做什么", 15, Ink, true));
+            behaviorSummary = Text("", 14, Ink);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(behaviorSummary, "RuleEditor.BehaviorSummary");
+            preview.Children.Add(behaviorSummary);
+            content.Children.Add(Card(preview, Soft));
+            UpdateBehaviorSummary();
+        }
         footer.Children.Add(save);
-        var cancel = Action("取消"); cancel.Click += async (_, _) => { if (!await ConfirmDiscardAsync()) return; editing = false; notice.IsOpen = false; Render(); }; footer.Children.Add(cancel);
+        var cancel = Action("取消"); cancel.Click += async (_, _) => await CancelEditorAsync(); footer.Children.Add(cancel);
         if (editor.Version > 0)
         {
             var more = Action("更多操作"); var menu = new MenuFlyout(); more.Flyout = menu;
@@ -208,7 +229,13 @@ public sealed partial class WorkbenchWindow
     private void AddField(StackPanel host, TaskCapability descriptor, TaskInvocation invocation, TaskField field, Action<string, string>? changed = null)
     {
         var body = Column(6);
-        changed ??= (key, value) => editor.SetParameter(descriptor.Kind, key, value);
+        var update = changed;
+        changed = (key, value) =>
+        {
+            if (update is null) editor.SetParameter(descriptor.Kind, key, value);
+            else update(key, value);
+            UpdateBehaviorSummary();
+        };
         invocation.Parameters.TryGetValue(field.Id, out var value);
         switch (field.Kind)
         {

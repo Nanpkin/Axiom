@@ -66,6 +66,7 @@ public sealed partial class WorkbenchWindow
             var selectedWindow = toggle.IsOn ? new WeeklyTimeWindow((int)start.Time.TotalMinutes, (int)end.Time.TotalMinutes,
                 days.Where(day => day.Box.IsChecked == true).Aggregate(0, (mask, day) => mask | (1 << day.Day))) : null;
             editor.RunConditions = mode == "any" && selectedWindow is null ? null : new(mode, selectedWindow);
+            UpdateBehaviorSummary();
         }
         hdr.SelectionChanged += (_, _) => SaveDraft(); toggle.Toggled += (_, _) => SaveDraft();
         start.TimeChanged += (_, _) => SaveDraft(); end.TimeChanged += (_, _) => SaveDraft();

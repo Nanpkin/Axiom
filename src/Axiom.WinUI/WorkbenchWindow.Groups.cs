@@ -8,7 +8,6 @@ public sealed partial class WorkbenchWindow
 {
     private ProcessGroup[] processGroups = [];
     private string? groupsError;
-    private bool groupEditing;
     private string groupSearch = "";
     private ProcessGroup? groupOriginal, groupDraft;
     private bool GroupDirty => groupDraft is not null && (groupOriginal is null || groupOriginal.Name != groupDraft.Name ||
@@ -117,7 +116,7 @@ public sealed partial class WorkbenchWindow
     {
         if (groupEditing && groupDraft is not null)
         {
-            var back = Action("← 返回程序组"); back.Click += async (_, _) => { if (await ConfirmDiscardAsync()) { groupEditing = false; Render(); } };
+            var back = Action("← " + route.ReturnLabel); back.Click += async (_, _) => await CancelEditorAsync();
             content.Children.Add(back);
             var name = new TextBox { Header = "组名称", MaxLength = 80, PlaceholderText = "例如 HDR 游戏、常用工具", Text = groupDraft.Name };
             name.TextChanged += (_, _) => groupDraft = groupDraft! with { Name = name.Text }; content.Children.Add(name);
@@ -176,7 +175,7 @@ public sealed partial class WorkbenchWindow
             content.Children.Add(memberSummary); UpdateMemberSummary();
             var save = Action("保存程序组", true); save.Click += async (_, _) => await SaveGroupAsync(groupDraft!, true);
             footer.Children.Add(save);
-            var cancel = Action("取消"); cancel.Click += async (_, _) => { if (await ConfirmDiscardAsync()) { groupEditing = false; Render(); } }; footer.Children.Add(cancel);
+            var cancel = Action("取消"); cancel.Click += async (_, _) => await CancelEditorAsync(); footer.Children.Add(cancel);
             if (groupDraft.Version > 0)
             {
                 var delete = Action("删除组"); delete.Click += async (_, _) =>
@@ -187,7 +186,7 @@ public sealed partial class WorkbenchWindow
                     {
                         var response = await WorkbenchClient.RequestAsync(new(1, "delete-group", Guid.NewGuid().ToString("N"), Id: groupDraft!.Id, ExpectedVersion: groupDraft.Version));
                         if (response.Type != "groups" || response.Groups is null) throw new InvalidOperationException(response.Error ?? "删除未确认。");
-                        processGroups = response.Groups; groupEditing = false; Render(); ShowNotice("进程组已删除。", true);
+                        processGroups = response.Groups; route.CompleteEditor(); Render(); ShowNotice("进程组已删除。", true);
                     }
                     catch (Exception error) { ShowNotice(error.Message); } finally { SetBusy(false); }
                 };
@@ -225,7 +224,7 @@ public sealed partial class WorkbenchWindow
                 var edit = Action(group.AutoManaged ? "工具设置" : "编辑");
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(edit, (group.AutoManaged ? "工具设置 " : "编辑组 ") + group.Name);
                 edit.VerticalAlignment = VerticalAlignment.Center;
-                if (group.AutoManaged) edit.Click += async (_, _) => { page = Page.Toolbox; pageScrollToTop = true; Render(); await OpenSteamSettingsAsync(); };
+                if (group.AutoManaged) edit.Click += async (_, _) => { route.Open(Page.Toolbox); pageScrollToTop = true; Render(); await OpenSteamSettingsAsync(); };
                 else edit.Click += (_, _) => EditGroup(group);
                 Grid.SetColumn(edit, 2); row.Children.Add(edit);
                 rows.Children.Add(new Border { Child = row, BorderBrush = Line,
@@ -239,7 +238,7 @@ public sealed partial class WorkbenchWindow
     private void EditGroup(ProcessGroup? group)
     {
         groupOriginal = group; groupDraft = group ?? new(Guid.NewGuid().ToString("D"), 0, "", []);
-        groupEditing = true; pageScrollToTop = true; notice.IsOpen = false; Render();
+        EnterEditor(Page.Groups);
     }
     private async Task<bool> SaveGroupAsync(ProcessGroup group, bool leaveEditor)
     {
@@ -252,7 +251,7 @@ public sealed partial class WorkbenchWindow
             var response = await WorkbenchClient.RequestAsync(new(1, "save-group", Guid.NewGuid().ToString("N"), Group: group));
             if (response.Type != "groups" || response.Groups is null) throw new InvalidOperationException(response.Error ?? "保存未确认。");
             processGroups = response.Groups; groupsError = null;
-            if (leaveEditor) groupEditing = false;
+            if (leaveEditor) route.CompleteEditor();
             Render(); ShowNotice("进程组已保存。已有任务保持原名单。", true); return true;
         }
         catch (Exception error) { ShowNotice(error.Message); return false; }

@@ -7,12 +7,11 @@ namespace Axiom.WinUI;
 public sealed partial class WorkbenchWindow
 {
     // Local navigation within Toolbox/Settings; refresh keeps the current detail open.
-    private string? detailPage;
 
     private void OpenDetail(string name)
     {
         if (busy) return;
-        detailPage = name; pageScrollToTop = true; notice.IsOpen = false; Render();
+        route.OpenDetail(name); pageScrollToTop = true; notice.IsOpen = false; Render();
     }
 
     private void DetailHeader(string name)
@@ -22,7 +21,7 @@ public sealed partial class WorkbenchWindow
         pageSubtitle.Text = wiki ? "设置 / 游戏模式" : page == Page.Toolbox ? "工具箱" : "设置";
         content.MaxWidth = 780;
         var back = Action(wiki ? "← 游戏模式" : page == Page.Toolbox ? "← 工具箱" : "← 设置");
-        back.Click += (_, _) => { detailPage = wiki ? "游戏模式" : null; pageScrollToTop = true; Render(); };
+        back.Click += (_, _) => { route.OpenDetail(wiki ? "游戏模式" : null); pageScrollToTop = true; notice.IsOpen = false; Render(); };
         var actions = Row(8); actions.Children.Add(back); if (!wiki) actions.Children.Add(RefreshButton());
         pageTools.Children.Add(actions);
     }

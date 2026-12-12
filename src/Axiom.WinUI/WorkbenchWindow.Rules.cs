@@ -152,7 +152,7 @@ public sealed partial class WorkbenchWindow
         var previous = ruleList;
         var state = TaskStateLabel(saved);
         ruleList = ruleList.Reveal(saved, state, RuleNames);
-        editing = keepDraft;
+        if (!keepDraft) route.CompleteEditor();
         pageScrollToTop = !keepDraft;
         var message = $"已保存“{saved.Title}” · {state}。";
         if (failed) message += "分类未保存，可在全部规则中找到此任务。";
@@ -227,7 +227,7 @@ public sealed partial class WorkbenchWindow
                 RevealSavedRule(saved, sent.Version == 0);
                 return;
             }
-            if (leaveEditor) editing = false;
+            if (leaveEditor) route.CompleteEditor();
             Render(); ShowNotice(message, true);
         }
         catch (Exception)

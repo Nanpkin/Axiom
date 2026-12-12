@@ -111,7 +111,7 @@ public sealed partial class WorkbenchWindow
             Title = task.Title, CloseButtonText = "关闭", Content = new ScrollViewer { MaxHeight = 360,
                 Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } } });
         menu.Items.Add(information);
-        var history = new MenuFlyoutItem { Text = "查看此规则的活动", Icon = new FontIcon { Glyph = "\uE81C" } };
+        var history = new MenuFlyoutItem { Text = "查看状态与活动", Icon = new FontIcon { Glyph = "\uE81C" } };
         history.Click += async (_, _) => await OpenActivityAsync(task);
         menu.Items.Add(history);
         var move = new MenuFlyoutSubItem { Text = "移至分类", IsEnabled = collectionsLoaded };

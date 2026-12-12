@@ -36,7 +36,6 @@ public sealed partial class WorkbenchWindow
         settings.Click += (_, _) =>
         {
             if (busy || status is null) return;
-            page = Page.Rules;
             if (task is not null) SelectRule(task);
             else
             {
@@ -45,7 +44,7 @@ public sealed partial class WorkbenchWindow
                     descriptor.Fields.Where(f => f.DefaultValue is not null).ToImmutableDictionary(f => f.Id, f => f.DefaultValue!));
                 editor.LoadDraft(new(HostsCapabilities.TaskId, 0, "定时Hosts", true,
                     new(IntervalCapabilities.Elapsed, 1, ImmutableDictionary<string, string>.Empty.Add("minutes", "60")), action));
-                editing = true; pageScrollToTop = true; notice.IsOpen = false; Render();
+                EnterEditor(Page.Rules);
             }
         };
         actions.Children.Add(settings);

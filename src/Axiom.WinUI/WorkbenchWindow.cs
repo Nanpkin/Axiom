@@ -12,7 +12,6 @@ namespace Axiom.WinUI;
 
 public sealed partial class WorkbenchWindow : Window
 {
-    private enum Page { Rules, Groups, Toolbox, Usage, Activity, Settings }
     private static SolidColorBrush Color(byte r, byte g, byte b) => new(Windows.UI.Color.FromArgb(255, r, g, b));
     private static readonly SolidColorBrush Canvas = Color(246, 247, 249);
     private static readonly SolidColorBrush Surface = Color(255, 255, 255);
@@ -55,9 +54,13 @@ public sealed partial class WorkbenchWindow : Window
     private string? startupError;
     private ShortcutSnapshot? shortcuts;
     private string? shortcutError;
-    private Page page = Page.Rules;
+    private readonly WorkbenchNavigation route = new();
+    private Page page => route.Screen;
+    private bool editing => route.EditingRule;
+    private bool groupEditing => route.EditingGroup;
+    private string? detailPage => route.Detail;
     private readonly TaskEditorState editor = new();
-    private bool editing, loaded, busy, closed, reachable, closingConfirmed, confirmingClose, renderQueued;
+    private bool loaded, busy, closed, reachable, closingConfirmed, confirmingClose, renderQueued;
     private bool hidden;
     private DateTimeOffset? readAt;
 
@@ -78,7 +81,15 @@ public sealed partial class WorkbenchWindow : Window
             args.Cancel = true;
             if (confirmingClose) return;
             confirmingClose = true;
-            try { if (await (GameModeDirty ? ConfirmAsync("放弃未保存的更改并关闭？", "游戏模式及其他尚未保存的输入将丢失，已保存的配置不变。", "放弃并关闭") : ConfirmDiscardAsync())) { editing = false; groupEditing = false; gameModeDraft = gameMode?.Settings; page = Page.Rules; Render(); HideWorkbench(); } }
+            try
+            {
+                if (!await (GameModeDirty ? ConfirmAsync("放弃未保存的更改并关闭？", "游戏模式及其他尚未保存的输入将丢失，已保存的配置不变。", "放弃并关闭") : ConfirmDiscardAsync())) return;
+                gameModeDraft = gameMode?.Settings;
+                route.Open(Page.Rules);
+                notice.IsOpen = false;
+                Render();
+                HideWorkbench();
+            }
             finally { confirmingClose = false; }
         };
         Activated += async (_, args) => {
@@ -322,9 +333,9 @@ public sealed partial class WorkbenchWindow : Window
         AutomationProperties.SetName(button, label);
         button.Click += async (_, _) =>
         {
-            if (busy || !await ConfirmDiscardAsync()) return;
+            if (busy || !await route.TryLeaveAsync(target, Dirty, ConfirmDiscardAsync)) return;
             if (target == Page.Activity) ResetActivityFilter();
-            editing = false; groupEditing = false; detailPage = null; selectedActivity = null; activityDetail = null; page = target; pageScrollToTop = true; notice.IsOpen = false; Render(); await RefreshAsync();
+            selectedActivity = null; activityDetail = null; pageScrollToTop = true; notice.IsOpen = false; Render(); await RefreshAsync();
         };
         navigation[target] = button; panel.Children.Add(button);
     }
@@ -370,8 +381,9 @@ public sealed partial class WorkbenchWindow : Window
         pageTools = Column(10);
         footer = Row(10); footer.HorizontalAlignment = HorizontalAlignment.Right;
         footer.IsHitTestVisible = !busy;
-        footer.Visibility = editing && page == Page.Rules || groupEditing && page == Page.Groups ? Visibility.Visible : Visibility.Collapsed;
-        content.MaxWidth = editing && page == Page.Rules ? 780 : double.PositiveInfinity;
+        footer.Visibility = route.InEditor ? Visibility.Visible : Visibility.Collapsed;
+        content.MaxWidth = editing ? 780 : double.PositiveInfinity;
+        behaviorSummary = null;
         switch (page) { case Page.Rules: if (editing) BuildEditor(); else BuildRules(); break; case Page.Groups: BuildGroups(); break;
             case Page.Toolbox: BuildToolbox(); break; case Page.Usage: BuildUsage(); break; case Page.Activity: BuildActivity(); break; default: BuildSettings(); break; }
         contentHost.Content = content;
@@ -414,7 +426,17 @@ public sealed partial class WorkbenchWindow : Window
     private void SelectRule(AutomationTask? rule)
     {
         editor.Load(rule);
-        editing = true; pageScrollToTop = true; notice.IsOpen = false; Render();
+        EnterEditor(Page.Rules);
+    }
+    private void EnterEditor(Page screen)
+    {
+        route.BeginEditor(screen);
+        pageScrollToTop = true; notice.IsOpen = false; Render();
+    }
+    private async Task CancelEditorAsync()
+    {
+        if (busy || !await route.TryLeaveAsync(null, Dirty, ConfirmDiscardAsync)) return;
+        pageScrollToTop = true; notice.IsOpen = false; Render();
     }
     private async Task RefreshAsync()
     {
