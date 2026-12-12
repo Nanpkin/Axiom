@@ -341,7 +341,7 @@ public sealed partial class EngineHost
                     ? await Executor.ExecuteCommandAsync(new(work.Id, work.Key, work.Action.Value, work.Principal,
                         flight.UtcDeadline, work.Action.IsIdempotent, work.Origins), flight.Cancellation.Token).ConfigureAwait(false)
                     : await Executor.ApplyDesiredAsync(new(work.Key, work.Action.Value, work.Manual ? work.Principal : string.Join("+", work.Winners),
-                        work.Priority, work.Generation, "while current generation remains authorized"), flight.Cancellation.Token).ConfigureAwait(false);
+                        work.Priority, work.Generation, "while current generation remains authorized") { Origins = work.Origins }, flight.Cancellation.Token).ConfigureAwait(false);
                 if (work.Action.Kind == RuleActionKind.Command && outcome.CorrelationId != work.Id)
                     outcome = new(OutcomeStatus.Unknown, "Mismatched command correlation", work.Id);
                 if (outcome.Status is OutcomeStatus.Accepted or OutcomeStatus.Pending)

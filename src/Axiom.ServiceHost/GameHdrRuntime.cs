@@ -90,6 +90,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
     {
         var id = Guid.NewGuid();
         var path = desired.Key.ResourceId;
+        ActivityRule[]? origins = null;
         Guid round = default;
         try
         {
@@ -104,6 +105,11 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
                     return new(OutcomeStatus.Rejected, "No verified game start or connected observer owns this display.", id);
                 expected = lastApplied.TryGetValue(path, out var applied) ? applied : baselines[path];
                 round = rounds[path];
+                // Restore rules are synthetic. Capture the owning game rules while this
+                // round is still current, before a late receipt can race a configuration edit.
+                origins = desired.Origins.Any(o => o.RuleId == RestoreId(path))
+                    ? RoundOrigins(participants[path])
+                    : [.. desired.Origins.Select(o => new ActivityRule(o.RuleId, o.RuleVersion))];
                 pendingApplies[path] = round;
             }
             finally { gate.Release(); }
@@ -113,7 +119,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
             {
                 var failure = response.Error ?? "HDR action was not confirmed.";
                 await gate.WaitAsync(CancellationToken.None);
-                try { SetStatus("切换失败", failure); }
+                try { SetStatus("切换失败", failure, origins: origins); }
                 finally { gate.Release(); }
                 return new(OutcomeStatus.Failed, failure, id, FailureKind.Permanent);
             }
@@ -126,13 +132,13 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
                     return new(OutcomeStatus.Succeeded, "HDR 已切换并确认；原控制轮次已结束，不重新接管。", id);
                 lastApplied[path] = target;
                 UpdateDisplays(response.Displays ?? [], false);
-                SetStatus("已切换", $"已将 {DisplayName(path)} HDR {(target ? "打开" : "关闭")}，并重新读取确认。 ", forceRecord: true);
+                SetStatus("已切换", $"已将 {DisplayName(path)} HDR {(target ? "打开" : "关闭")}，并重新读取确认。 ", forceRecord: true, origins: origins);
                 if (ready && restoreRules.Contains(RestoreId(path)) && baselines.GetValueOrDefault(path) == target &&
                     !rules.Any(rule => participants[path].Contains(rule.Id) && IsRunning(rule)))
                 {
                     ReleaseRound(path);
                     AcknowledgePlan();
-                    SetStatus("已恢复", "游戏退出，已恢复接管前的 HDR 状态。 ", forceRecord: true);
+                    SetStatus("已恢复", "游戏退出，已恢复接管前的 HDR 状态。 ", forceRecord: true, origins: origins);
                 }
             }
             finally { gate.Release(); }
@@ -141,7 +147,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
         catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException or InvalidOperationException)
         {
             await gate.WaitAsync(CancellationToken.None);
-            try { SetStatus("切换失败", error.Message); }
+            try { SetStatus("切换失败", error.Message, origins: origins); }
             finally { gate.Release(); }
             return new(OutcomeStatus.Failed, error.Message, id, FailureKind.Permanent);
         }
@@ -230,7 +236,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
             var previous = rules.SingleOrDefault(x => x.Id == saved.Id);
             engine.RecordActivity(new(DateTimeOffset.UtcNow, "规则", previous is null ? "规则已创建" :
                 previous.Paused != saved.Paused ? saved.Paused ? "规则已暂停" : "规则已启用" : "规则已更新",
-                "配置已保存。" + (saved.Paused ? "该规则已停止检测。" : "后台将按已保存的配置检测。"), ActivityLevel.Success, saved.Title));
+                "配置已保存。" + (saved.Paused ? "该规则已停止检测。" : "后台将按已保存的配置检测。"), ActivityLevel.Success, saved.Title, [new(saved.Id, saved.Version)]));
             var released = BeginReconfiguration(previous);
             rules = await database.ListAsync();
             if (!saved.Paused && overriddenPaths.Remove(saved.DisplayPath))
@@ -250,7 +256,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
         {
             var previous = rules.SingleOrDefault(x => x.Id == id);
             await database.DeleteAsync(id, version, token);
-            engine.RecordActivity(new(DateTimeOffset.UtcNow, "规则", "规则已删除", "已删除保存的规则并停止对应自动化。", ActivityLevel.Success, previous?.Title));
+            engine.RecordActivity(new(DateTimeOffset.UtcNow, "规则", "规则已删除", "已删除保存的规则并停止对应自动化。", ActivityLevel.Success, previous?.Title, [new(id, version)]));
             var released = BeginReconfiguration(previous);
             engine.RemoveRule(id);
             rules = await database.ListAsync();
@@ -513,7 +519,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
                 InstallRestoreRule(path, baselines[path]);
             }
             if (running.Select(x => x.HdrEnabled).Distinct().Count() > 1)
-                SetStatus("规则冲突", "同时运行的游戏要求相反的 HDR 状态，已停止切换。 ");
+                SetStatus("规则冲突", "同时运行的游戏要求相反的 HDR 状态，已停止切换。 ", origins: RoundOrigins(owners));
             else if (running.Length > 0 && state == "规则冲突")
                 SetStatus("监控中", "冲突已解除，正在按仍运行的游戏规则判断 HDR。 ");
             var current = HdrDisplayTargets.Resolve(latest, path);
@@ -521,7 +527,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
                 GameHdrTaskPresentation.UnavailableDisplayReason(current) is null && baselines[path] == current!.Enabled)
             {
                 ReleaseRound(path);
-                SetStatus("已恢复", "游戏退出，HDR 保持启动前状态。 ");
+                SetStatus("已恢复", "游戏退出，HDR 保持启动前状态。 ", origins: RoundOrigins(owners));
             }
         }
     }
@@ -629,7 +635,9 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
     }
 
     private string DisplayName(string path) => HdrDisplayTargets.Resolve(displays, path)?.Name ?? "显示器";
-    private void SetStatus(string newState, string newReason, bool forceRecord = false)
+    private ActivityRule[] RoundOrigins(HashSet<string> owners) =>
+        [.. rules.Where(rule => owners.Contains(rule.Id)).Select(rule => new ActivityRule(rule.Id, rule.Version))];
+    private void SetStatus(string newState, string newReason, bool forceRecord = false, ActivityRule[]? origins = null)
     {
         var changed = state != newState || reason.Trim() != newReason.Trim();
         state = newState; reason = newReason; at = DateTimeOffset.UtcNow;
@@ -637,7 +645,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
         var level = newState.Contains("失败") || newState.Contains("异常") ? ActivityLevel.Error :
             newState.Contains("冲突") || newState.Contains("断开") || newState.Contains("中断") || newState.Contains("让出") || newState == "未切换"
                 ? ActivityLevel.Warning : newState is "已切换" or "已恢复" ? ActivityLevel.Success : ActivityLevel.Information;
-        engine.RecordActivity(new(at, "自动化", newState, newReason, level));
+        engine.RecordActivity(new(at, "自动化", newState, newReason, level, Rules: origins));
     }
 
     private async Task<GameHdrMessage> AgentRequestAsync(GameHdrMessage request, CancellationToken token)

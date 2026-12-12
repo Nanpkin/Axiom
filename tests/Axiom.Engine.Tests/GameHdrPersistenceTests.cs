@@ -150,10 +150,13 @@ public sealed class GameHdrPersistenceTests
         try
         {
             using var store = new SqliteGameHdrStore(path);
-            await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "synthetic", "synthetic.exe", target, true, false));
+            var saved = await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "synthetic", "synthetic.exe", target, true, false));
             var clock = new RuntimeClock(TimeProvider.System);
             using var scheduler = new DeadlineScheduler(clock);
             using var engine = new EngineHost(clock, scheduler, bridge); engine.Start();
+            using var history = new SqliteActivityStore(path + ".activity");
+            await using var journal = new ActivityJournal(history);
+            engine.ConfigureActivityHistory(journal, "synthetic-owner");
             using var owner = runtime = new(engine, store, "synthetic-owner", Request); bridge.Runtime = runtime;
             try
             {
@@ -166,11 +169,16 @@ public sealed class GameHdrPersistenceTests
                 Assert.True(canceledAfterWrite); Assert.Equal(2, applies); Assert.False(display.Enabled);
                 Assert.Equal(2, reads); // Initial discovery plus one fresh post-receipt read.
                 Assert.Equal("已恢复", (await runtime.StatusAsync(default)).State);
+                var page = await journal.ReadAsync(null, 64, default, saved.Id);
+                Assert.Contains(page.Records, r => r.Event.Title == "已切换");
+                var restore = Assert.Single(page.Records, r => r.Event.Title == "已恢复");
+                var source = Assert.Single((await journal.ReadDetailAsync(restore.Id, default))!.Event.Rules!);
+                Assert.Equal(saved.Id, source.Id); Assert.Equal(saved.Version, source.Version);
                 await runtime.EnsureSafeToStopAsync(default);
             }
             finally { using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2)); await engine.StopAndWaitAsync(stop.Token); }
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally { File.Delete(path); File.Delete(path + ".activity"); }
     }
 
     private sealed class ReceiptBridge : Axiom.Engine.ICapabilityExecutor, Axiom.Engine.IDesiredReceiptObserver

@@ -11,6 +11,7 @@ public sealed record DesiredState
     public long Generation { get; }
     public DateTimeOffset? ExpiresAt { get; }
     public string RevocationCondition { get; }
+    public ImmutableArray<CommandOrigin> Origins { get; init; } = [];
     public DesiredState(ResourceKey key, StateValue target, string owner, int priority, long generation,
         string revocationCondition, DateTimeOffset? expiresAt = null)
     {
