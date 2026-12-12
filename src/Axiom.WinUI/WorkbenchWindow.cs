@@ -107,7 +107,7 @@ public sealed partial class WorkbenchWindow : Window
         AppWindow.Hide();
     }
 
-    private bool Dirty => editing && editor.Dirty || groupEditing && GroupDirty;
+    private bool Dirty => editing && (editor.Dirty || editor.UnconfirmedSave is not null) || groupEditing && GroupDirty;
     private static TextBlock Text(string value, int size = 14, SolidColorBrush? brush = null, bool bold = false) =>
         new() { Text = value, FontSize = size, Foreground = brush ?? Ink, FontWeight = new Windows.UI.Text.FontWeight { Weight = (ushort)(bold ? 600 : 400) }, TextWrapping = TextWrapping.Wrap };
     private static StackPanel Column(int spacing = 10) => new() { Spacing = spacing };
@@ -323,6 +323,7 @@ public sealed partial class WorkbenchWindow : Window
         button.Click += async (_, _) =>
         {
             if (busy || !await ConfirmDiscardAsync()) return;
+            if (target == Page.Activity) ResetActivityFilter();
             editing = false; groupEditing = false; detailPage = null; selectedActivity = null; activityDetail = null; page = target; pageScrollToTop = true; notice.IsOpen = false; Render(); await RefreshAsync();
         };
         navigation[target] = button; panel.Children.Add(button);
@@ -454,47 +455,6 @@ public sealed partial class WorkbenchWindow : Window
             }
         }
         catch (Exception) { reachable = false; Render(); ShowNotice("暂时无法连接后台。请重新打开 Axiom，再点击刷新。下面保留的是上次读取的内容。"); }
-        finally { SetBusy(false); }
-    }
-    private async Task SaveAsync()
-    {
-        if (busy || closed) return;
-        if (string.IsNullOrWhiteSpace(editor.Title) || !EditorCanSave)
-        { ShowNotice("请填写名称，并补齐有效检测条件和兼容动作。"); return; }
-        var saved = status?.Tasks.FirstOrDefault(x => x.Id == editor.Id);
-        if (WorkbenchPresentation.ConfirmHdrEdit(saved) &&
-            !await ConfirmAsync("保存对 HDR 任务的修改？", ActionWarning(saved!.Action), "保存修改")) return;
-        await MutateAsync(new(1, "save", Guid.NewGuid().ToString("N"), Task: editor.Build()), "saved", "任务已保存。", true);
-    }
-    private async Task ToggleRuleAsync(AutomationTask rule)
-    {
-        if (busy || closed) return;
-        var warning = ActionWarning(rule.Action);
-        if (!rule.Paused && !string.IsNullOrWhiteSpace(warning) &&
-            !await ConfirmAsync("暂停这个任务？", warning, "暂停")) return;
-        await MutateAsync(new(1, "save", Guid.NewGuid().ToString("N"), Task: rule with { Paused = !rule.Paused }), "saved", rule.Paused ? "已启用，等待检测条件。" : "已暂停。设置已保留。", false);
-    }
-    private async Task DeleteAsync()
-    {
-        if (busy || closed || editor.Version == 0) return;
-        var saved = status?.Tasks.FirstOrDefault(x => x.Id == editor.Id);
-        if (!await ConfirmAsync("删除这个任务？", "删除后停止检测。" + (saved is { Paused: false } ? ActionWarning(saved.Action) : ""), "删除")) return;
-        await MutateAsync(new(1, "delete", Guid.NewGuid().ToString("N"), Id: editor.Id, ExpectedVersion: editor.Version), "deleted", "任务已删除。", true);
-    }
-    private async Task MutateAsync(AutomationMessage request, string expected, string message, bool leaveEditor)
-    {
-        SetBusy(true);
-        try
-        {
-            var response = await WorkbenchClient.RequestAsync(request);
-            if (response.Type != expected || response.Snapshot is null)
-            { ShowNotice(WorkbenchPresentation.SaveError(response.Error)); return; }
-            StopRunStatesWatch();
-            status = response.Snapshot; reachable = true; readAt = DateTimeOffset.Now;
-            if (leaveEditor) editing = false;
-            Render(); ShowNotice(message, true);
-        }
-        catch (Exception) { reachable = false; Render(); ShowNotice("暂未收到保存结果，输入已保留。请刷新并核对已保存的内容，避免重复操作。"); }
         finally { SetBusy(false); }
     }
     private async Task StopBackendAsync()

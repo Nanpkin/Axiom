@@ -7,8 +7,6 @@ namespace Axiom.WinUI;
 
 public sealed partial class WorkbenchWindow
 {
-    private string ruleSearch = "";
-    private int ruleStateFilter;
     private TaskCapability? FindCapability(TaskInvocation? invocation, TaskCapabilityKind kind) => invocation is null ? null :
         status?.Capabilities.FirstOrDefault(x => x.Id == invocation.CapabilityId && x.Kind == kind);
     private string ActionWarning(TaskInvocation invocation) => FindCapability(invocation, TaskCapabilityKind.Action)?.EditWarning ?? "";
@@ -35,109 +33,6 @@ public sealed partial class WorkbenchWindow
     {
         var button = Action("刷新"); button.Click += async (_, _) => await RefreshAsync(); return button;
     }
-    private void BuildRules()
-    {
-        LoadRuleCollections();
-        var toolbar = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
-        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var search = new TextBox { PlaceholderText = "搜索规则、条件或动作", Text = ruleSearch, MaxLength = 200, MinWidth = 120 };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "查找规则");
-        toolbar.Children.Add(search);
-        var actions = Row(6);
-        var state = new ComboBox { ItemsSource = new[] { "所有状态", "已启用", "自动暂停", "手动暂停" }, SelectedIndex = ruleStateFilter, MinWidth = 112 };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(state, "规则状态筛选"); actions.Children.Add(state);
-        var add = Action("＋ 新建", true); add.MinHeight = 34; add.Padding = new Thickness(12, 5, 12, 5); add.IsEnabled = status is not null;
-        add.Click += (_, _) => SelectRule(null); actions.Children.Add(add);
-        var more = RuleIconButton("\uE712", "规则库选项"); var menu = new MenuFlyout(); more.Flyout = menu;
-        var template = new MenuFlyoutItem { Text = "从常用场景创建", IsEnabled = reachable && status is not null };
-        template.Click += async (_, _) => await ChooseTaskTemplateAsync(); menu.Items.Add(template);
-        var refresh = new MenuFlyoutItem { Text = "刷新", Icon = new SymbolIcon(Symbol.Refresh) };
-        refresh.Click += async (_, _) => await RefreshAsync(); menu.Items.Add(refresh);
-        var activity = new MenuFlyoutItem { Text = "查看活动记录" };
-        activity.Click += async (_, _) => { page = Page.Activity; Render(); await RefreshAsync(); }; menu.Items.Add(activity);
-        actions.Children.Add(more); Grid.SetColumn(actions, 1); toolbar.Children.Add(actions);
-        toolbar.SizeChanged += (_, _) =>
-        {
-            var narrow = toolbar.ActualWidth < 500;
-            Grid.SetColumnSpan(search, narrow ? 2 : 1);
-            Grid.SetRow(actions, narrow ? 1 : 0); Grid.SetColumn(actions, narrow ? 0 : 1);
-            Grid.SetColumnSpan(actions, narrow ? 2 : 1);
-        };
-        pageTools.Children.Add(BuildCollectionStrip()); pageTools.Children.Add(toolbar);
-        if (collectionsError is not null) content.Children.Add(Text(collectionsError, 12, Amber));
-        if (!reachable || status?.DetectionAvailable != true)
-            content.Children.Add(Text(reachable ? "正在重新连接检测，恢复后会自动更新。" : "后台状态未确认，显示上次读取的内容。", 13, Amber));
-        var cards = Column(0); content.Children.Add(Card(cards, Surface, 0));
-        search.TextChanged += (_, _) => { ruleSearch = search.Text; ShowRules(); };
-        state.SelectionChanged += (_, _) => { ruleStateFilter = Math.Max(0, state.SelectedIndex); ShowRules(); };
-        ShowRules();
-        void ShowRules()
-        {
-            var query = ruleSearch.Trim();
-            var visible = (status?.Tasks ?? []).Where(task => ruleCollections.Includes(task.Id) &&
-                (ruleStateFilter == 0 || TaskStateLabel(task) == (ruleStateFilter == 1 ? "已启用" : ruleStateFilter == 2 ? "自动暂停" : "手动暂停")) &&
-                (query.Length == 0 || task.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                 TaskDetections(task).Any(d => FindCapability(d, TaskCapabilityKind.Detection)?.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                 (FindCapability(task.Action, TaskCapabilityKind.Action)?.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false))).ToArray();
-            var collectionName = ruleCollections.Selected.Length == 0 ? "全部规则" : ruleCollections.Selected == RuleCollections.Unfiled ? "未分类" :
-                ruleCollections.Collections.FirstOrDefault(x => x.Id == ruleCollections.Selected)?.Name ?? "全部规则";
-            pageSubtitle.Text = $"{collectionName} · {visible.Length} 条规则";
-            cards.Children.Clear();
-            if (visible.Length == 0)
-            {
-                var empty = Column(8);
-                empty.Children.Add(Text(status?.Tasks.Length is > 0 ? "这里还没有规则" : "让日常自动一点", 20, Ink, true));
-                empty.Children.Add(Text(query.Length > 0 || ruleStateFilter != 0 ? "换个关键词或状态筛选试试。" :
-                    ruleCollections.Selected.Length > 0 ? "在“全部”中找到规则，用行尾的更多菜单移到这个分类。" : "新建一条规则，或从常用场景开始。", 13, Muted));
-                cards.Children.Add(new Border { Padding = new Thickness(24), Child = empty });
-            }
-            foreach (var task in visible)
-            {
-                var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(14, 9, 10, 9), MinHeight = 64 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.Children.Add(CategoryTile(FindCapability(task.Action, TaskCapabilityKind.Action)?.Category, 32));
-                var body = Column(3);
-                body.Children.Add(Preview(task.Title, 14, Ink, true));
-                var detection = task.DetectionExpression is null ? FindCapability(task.Detection, TaskCapabilityKind.Detection)?.Name ?? "检测暂不可用" : DetectionSummary(task);
-                var action = FindCapability(task.Action, TaskCapabilityKind.Action)?.Name ?? "动作暂不可用";
-                body.Children.Add(Preview(detection + "  →  " + action, 12, Muted));
-                if (!task.Paused && RunState(task) is { AutomaticallyPaused: true } runState)
-                    body.Children.Add(Text(runState.Reason ?? "等待运行条件满足", 12, Amber));
-                if (TaskStateLabel(task) == "状态未确认") body.Children.Add(Text("刷新以确认运行条件", 12, Amber));
-                var edit = new Button { Content = body, HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(0), BorderThickness = new Thickness(0),
-                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(edit, "编辑 " + task.Title);
-                edit.Click += (_, _) => SelectRule(task); Grid.SetColumn(edit, 1); row.Children.Add(edit);
-                var controls = Row(6); controls.VerticalAlignment = VerticalAlignment.Center;
-                var label = Text(TaskStateLabel(task), 12, task.Paused ? Muted : TaskStateLabel(task) == "已启用" ? Accent : Amber);
-                label.VerticalAlignment = VerticalAlignment.Center; controls.Children.Add(label);
-                var toggle = RuleIconButton(task.Paused ? "\uE768" : "\uE769", (task.Paused ? "启用 " : "暂停 ") + task.Title);
-                toggle.IsEnabled = reachable; toggle.Click += async (_, _) => await ToggleRuleAsync(task); controls.Children.Add(toggle);
-                var detail = DetectionSummary(task) + "\n" + Summary(task.Action, TaskCapabilityKind.Action);
-                if (task.RunConditions is { } gates)
-                {
-                    if (gates.Hdr != "any") detail += gates.Hdr == "off" ? "\n主屏 HDR 关闭时运行" : "\n主屏 HDR 开启时运行";
-                    if (gates.TimeWindow is { } allowed) detail += "\n" + TimeWindowLabel(allowed).Replace("接受新触发", "允许运行");
-                }
-                if (task.TimeWindow is { } window)
-                {
-                    detail += "\n" + TimeWindowLabel(window);
-                    if (status?.Observations.FirstOrDefault(o => o.TaskId == task.Id)?.Value is { } admission) detail += "\n" + admission;
-                }
-                controls.Children.Add(BuildRuleMenu(task, detail)); Grid.SetColumn(controls, 2); row.Children.Add(controls);
-                var item = new Border { Child = row, Background = Surface, BorderBrush = Line,
-                    BorderThickness = new Thickness(0, cards.Children.Count == 0 ? 0 : 1, 0, 0) };
-                item.PointerEntered += (_, _) => item.Background = Hover; item.PointerExited += (_, _) => item.Background = Surface;
-                cards.Children.Add(item);
-            }
-        }
-    }
     private void BuildEditor()
     {
         var back = Action("← 返回任务列表"); back.Click += async (_, _) => { if (!await ConfirmDiscardAsync()) return; editing = false; notice.IsOpen = false; Render(); }; content.Children.Add(back);
@@ -145,7 +40,22 @@ public sealed partial class WorkbenchWindow
         name.TextChanged += (_, _) => editor.Title = name.Text; content.Children.Add(name);
         var detectionHost = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var actionHost = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        var save = Action("保存任务", true); save.IsEnabled = EditorCanSave; save.Click += async (_, _) => await SaveAsync();
+        var save = Action("保存任务", true); save.Click += async (_, _) => await SaveAsync();
+        var enabled = new ToggleSwitch { Header = "启用任务", OnContent = "保存后启用", OffContent = "暂不启用", IsOn = !editor.Paused };
+        var copyHint = Text("HDR 与其他动作不能互相覆盖。将另存为暂停任务，原任务及其启用状态保持不变。", 13, Amber);
+        pageTools.Children.Add(copyHint);
+        void UpdateSave()
+        {
+            var check = editor.UnconfirmedSave is not null;
+            var copy = editor.RequiresCopy;
+            copyHint.Visibility = copy ? Visibility.Visible : Visibility.Collapsed;
+            enabled.IsEnabled = !copy;
+            enabled.IsOn = !copy && !editor.Paused;
+            save.Content = check ? "核对保存结果" : copy ? "另存为暂停任务" : "保存任务";
+            save.IsEnabled = check || EditorCanSave;
+        }
+        enabled.Toggled += (_, _) => { if (!editor.RequiresCopy) editor.Paused = !enabled.IsOn; };
+        UpdateSave();
         var behavior = Column(12); behavior.Children.Add(Text("运行设置", 18, Ink, true));
         var actionDescriptor = FindCapability(editor.Action, TaskCapabilityKind.Action);
         var timeWindowHost = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -167,7 +77,7 @@ public sealed partial class WorkbenchWindow
             behaviorText.Text = selected?.Behavior ?? "选择动作后，这里会说明执行和结束方式。";
             warningText.Text = editor.Version > 0 ? selected?.EditWarning ?? "" : "";
             warningDetails.Visibility = string.IsNullOrWhiteSpace(warningText.Text) ? Visibility.Collapsed : Visibility.Visible;
-            save.IsEnabled = EditorCanSave;
+            UpdateSave();
             UpdateTimeWindow();
         }
         void BuildActions() => actionHost.Content = BuildCapabilitySection(TaskCapabilityKind.Action,
@@ -177,13 +87,12 @@ public sealed partial class WorkbenchWindow
         var explanation = Details("执行与结束方式", behaviorText);
         behavior.Children.Add(runConditionsHost);
         UpdateTimeWindow(); behavior.Children.Add(timeWindowHost);
-        var enabled = new ToggleSwitch { Header = "启用任务", OnContent = "保存后启用", OffContent = "暂不启用", IsOn = !editor.Paused };
-        enabled.Toggled += (_, _) => editor.Paused = !enabled.IsOn; behavior.Children.Insert(1, enabled);
+        behavior.Children.Insert(1, enabled);
         behavior.Children.Add(explanation);
         behavior.Children.Add(warningDetails);
         content.Children.Add(Card(behavior));
         footer.Children.Add(save);
-        var cancel = Action("取消"); cancel.Click += async (_, _) => { if (!await ConfirmDiscardAsync()) return; editing = false; Render(); }; footer.Children.Add(cancel);
+        var cancel = Action("取消"); cancel.Click += async (_, _) => { if (!await ConfirmDiscardAsync()) return; editing = false; notice.IsOpen = false; Render(); }; footer.Children.Add(cancel);
         if (editor.Version > 0)
         {
             var more = Action("更多操作"); var menu = new MenuFlyout(); more.Flyout = menu;
