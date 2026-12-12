@@ -87,10 +87,8 @@ internal sealed partial class PluginTaskRuntime
         {
             if (stopping) throw new InvalidOperationException("后台正在停止，未启用滚轮工具。");
             if (!WheelVersionMatches(settings.Version)) throw new InvalidOperationException("亮度工具已在别处更改，请刷新后重试。");
-            await StopWheelMonitorAsync(token);
-            if ((!settings.Enabled || settings.CoordinateAutomatic) && wheelTakenOver) await ResumeAutomaticBrightnessCoreAsync(settings, token);
-            else await PersistWheelAsync(settings, wheelTakenOver, token);
-            StartWheelMonitor(); return ReadBrightnessWheel();
+            await ChangeWheelSettingsAsync(settings, token);
+            return ReadBrightnessWheel();
         }
         finally { wheelToolGate.Release(); }
     }
@@ -101,11 +99,24 @@ internal sealed partial class PluginTaskRuntime
         {
             if (!WheelVersionMatches(version)) throw new InvalidOperationException("亮度工具已变化，请刷新后重试。");
             foreach (var key in BrightnessKeys()) if (!Authorize(sid, key, CapabilityOperation.ReleaseOverride).Allowed) throw new UnauthorizedAccessException();
-            await StopWheelMonitorAsync(token);
-            await ResumeAutomaticBrightnessCoreAsync(WheelSettings(), token);
-            StartWheelMonitor(); return ReadBrightnessWheel();
+            await ChangeWheelSettingsAsync(null, token);
+            return ReadBrightnessWheel();
         }
         finally { wheelToolGate.Release(); }
+    }
+    private async Task ChangeWheelSettingsAsync(BrightnessWheelSettings? settings, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // Drain the old subscription even if the caller disconnects. Only then can a fresh
+        // subscription safely use the last committed settings, including on save failure.
+        await DrainWheelMonitorAsync(CancellationToken.None);
+        try
+        {
+            if (settings is null || ((!settings.Enabled || settings.CoordinateAutomatic) && wheelTakenOver))
+                await ResumeAutomaticBrightnessCoreAsync(settings ?? WheelSettings(), token);
+            else await PersistWheelAsync(settings, wheelTakenOver, token);
+        }
+        finally { StartWheelMonitor(); }
     }
     private async Task ResumeAutomaticBrightnessCoreAsync(BrightnessWheelSettings settings, CancellationToken token)
     {
@@ -129,6 +140,12 @@ internal sealed partial class PluginTaskRuntime
         wheelCancel = new(); wheelMonitor = MonitorWheelAsync(WheelSettings(), wheelCancel.Token);
     }
     private async Task StopWheelMonitorAsync(CancellationToken token)
+    {
+        await wheelToolGate.WaitAsync(token);
+        try { await DrainWheelMonitorAsync(token); }
+        finally { wheelToolGate.Release(); }
+    }
+    private async Task DrainWheelMonitorAsync(CancellationToken token)
     {
         wheelCancel?.Cancel();
         if (wheelMonitor is not null) await wheelMonitor.WaitAsync(token);
@@ -216,10 +233,12 @@ internal sealed partial class PluginTaskRuntime
             {
                 long from; lock (statusGate) { if (wheelSubscription != id || wheelObservedSteps == wheelConsumedSteps) break; from = wheelConsumedSteps; }
                 var invocation = BrightnessWheelTool.Gesture(id, from);
-                var command = new Command(Guid.NewGuid(), WheelKey, StateValue.From(TaskInvocationCommands.Schema, JsonSerializer.Serialize(invocation)), sid, DateTimeOffset.UtcNow.AddSeconds(30), false);
                 var completion = new TaskCompletionSource<Outcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-                lock (statusGate) wheelReceipt = (command.CommandId, completion);
-                var accepted = engine.SubmitManualCommand(command);
+                var accepted = engine.SubmitNewManualCommand(commandId =>
+                {
+                    lock (statusGate) wheelReceipt = (commandId, completion);
+                    return new(commandId, WheelKey, StateValue.From(TaskInvocationCommands.Schema, JsonSerializer.Serialize(invocation)), sid, DateTimeOffset.UtcNow.AddSeconds(30), false);
+                });
                 if (accepted.Status != OutcomeStatus.Accepted) throw new IOException("手势未获Engine准入：" + accepted.Reason);
                 var result = await completion.Task.WaitAsync(TimeSpan.FromSeconds(32), token);
                 await engine.WaitForResourceIdleAsync(WheelKey, token);

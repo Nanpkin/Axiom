@@ -513,7 +513,11 @@ public sealed class BrightnessWheelTests
     public Task FailedGestureDiscardsOldInputAndRearmsForNewPhysicalInput(bool coordinated)
         => RunWheelHostScenario(resumeSucceeds: true, coordinated, failFirstGesture: true);
 
-    private static async Task RunWheelHostScenario(bool resumeSucceeds, bool coordinated, bool failFirstGesture)
+    [Fact(Timeout = 15000)]
+    public Task FailedExplicitResumeKeepsTakeoverAndRearmsWheelListener()
+        => RunWheelHostScenario(resumeSucceeds: false, coordinated: false, failFirstGesture: false, explicitResume: true);
+
+    private static async Task RunWheelHostScenario(bool resumeSucceeds, bool coordinated, bool failFirstGesture, bool explicitResume = false)
     {
         var path = Path.Combine(Path.GetTempPath(), "axiom-wheel-pipe-synthetic-" + Guid.NewGuid().ToString("N"), "tasks.db");
         var sid = "wheel-test-" + Guid.NewGuid().ToString("N");
@@ -568,8 +572,15 @@ public sealed class BrightnessWheelTests
                     if (generation == 1) { ready.TrySetResult(); await wheel.Task.WaitAsync(limit.Token); }
                     else
                     {
-                        Assert.True(failFirstGesture); Assert.Equal(2, generation);
+                        Assert.True(failFirstGesture || !resumeSucceeds); Assert.Equal(2, generation);
                         Assert.NotEqual(firstSubscription, request.RequestId);
+                        if (!resumeSucceeds)
+                        {
+                            rearmed.TrySetResult();
+                            try { await ProviderProtocol.ReadAsync(pipe, limit.Token); }
+                            catch (IOException) { }
+                            return;
+                        }
                         rearmed.TrySetResult(); await freshInput.Task.WaitAsync(limit.Token);
                     }
                     await ProviderProtocol.WriteAsync(pipe, new(1, "brightness-wheel-state", request.RequestId, Sequence: 1, Status: OutcomeStatus.Succeeded, WheelSteps: generation == 1 ? -2 : 3), limit.Token);
@@ -667,7 +678,12 @@ public sealed class BrightnessWheelTests
             }
             else
             {
-                await Assert.ThrowsAsync<IOException>(() => runtime.SaveBrightnessWheelAsync(visibleSettings with { Enabled = false }, limit.Token));
+                await Assert.ThrowsAsync<IOException>(() => explicitResume
+                    ? runtime.ResumeAutomaticBrightnessAsync(visibleSettings.Version, limit.Token)
+                    : runtime.SaveBrightnessWheelAsync(visibleSettings with { Enabled = false }, limit.Token));
+                await rearmed.Task.WaitAsync(limit.Token);
+                while (!runtime.ReadBrightnessWheel().Listening) await Task.Delay(5, limit.Token);
+                Assert.Equal(1, Volatile.Read(ref invokes));
                 Assert.True(runtime.ReadBrightnessWheel().ManualTakenOver);
                 Assert.True(runtime.ReadBrightnessWheel().Settings.Enabled);
             }
