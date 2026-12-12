@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Axiom.Contracts;
 using Axiom.Domain;
 
 namespace Axiom.WinUI;
@@ -45,7 +46,12 @@ internal sealed class TaskEditorState
             UnconfirmedSave = null;
             return SaveCheck.NotFound;
         }
-        if (stored is null || stored.Id != sent.Id || stored.Version != sent.Version + 1 ||
+        // Fixed tool IDs survive deletion, so recreation can advance a prior revision.
+        var recreatedTool = sent.Version == 0 && sent is
+            { Id: HostsCapabilities.TaskId, Action.CapabilityId: HostsCapabilities.Update } or
+            { Id: MinecraftTool.TaskId, Action.CapabilityId: MinecraftTool.Apply };
+        if (stored is null || stored.Id != sent.Id || stored.Version <= 0 ||
+            (!recreatedTool && stored.Version != sent.Version + 1) || stored.SchemaVersion != sent.SchemaVersion ||
             stored.Title != sent.Title || stored.Paused != sent.Paused || stored.TimeWindow != sent.TimeWindow ||
             stored.RunConditions != sent.RunConditions || !Same(stored.Detection, sent.Detection) ||
             !Same(stored.Action, sent.Action) || !SameTree(stored.DetectionExpression, sent.DetectionExpression))

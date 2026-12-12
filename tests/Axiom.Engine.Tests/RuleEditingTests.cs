@@ -1,3 +1,4 @@
+using Axiom.Contracts;
 using Axiom.Domain;
 using Axiom.Infrastructure;
 using Axiom.WinUI;
@@ -88,6 +89,23 @@ public sealed class RuleEditingTests
         Assert.Equal("Later", editor.Title);
         Assert.Equal(1, editor.Version);
         Assert.True(editor.Dirty);
+    }
+
+    [Fact]
+    public void RecreatedFixedToolCanConfirmLaterVersionOnlyWithMatchingContent()
+    {
+        var minecraft = MinecraftTool.Configure(MinecraftTool.DefaultLauncher, true, 0);
+        var hosts = minecraft with { Id = HostsCapabilities.TaskId, Action = minecraft.Action with { CapabilityId = HostsCapabilities.Update } };
+        var editor = new TaskEditorState();
+        foreach (var task in new[] { minecraft, hosts })
+        {
+            editor.LoadDraft(task);
+            editor.MarkUnconfirmed(task);
+            Assert.Equal(SaveCheck.Conflict, editor.CheckSave(task with { Version = 9, Title = "different" }));
+            Assert.Equal(SaveCheck.Confirmed, editor.CheckSave(task with { Version = 9 }));
+            editor.MarkUnconfirmed(editor.Build());
+            Assert.Equal(SaveCheck.Conflict, editor.CheckSave(task with { Version = 11 }));
+        }
     }
 
     [Fact]
