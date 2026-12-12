@@ -30,7 +30,9 @@ UI 可完全退出，快捷键仍由 Session Agent 监听。同目录 UI 存在�
 
 ## 规则检测与模拟输入
 
-`KeyboardPlugin` 声明 `keyboard.hotkey` / `keyboard.send`（schema 1），与现有程序、窗口、托盘和启动模块组合。检测最多 16 组合，至少含 Ctrl 或 Alt，F12 保留；动作最多 16 个有序组合，可重复、可单键，支持 Engine 延迟 0–86400 秒。通用 `HotkeyList` 字段使用应用内编辑弹窗，检测去重，动作保留顺序/重复，不新增专用能力页面。设置窗口切换原有按键范围和配置不变。
+`KeyboardPlugin` 声明 `keyboard.hotkey` 与 `keyboard.send`（schema 1）。规则触发支持单键或组合键，最多 16 个，去重并保留系统占用限制，F12 不可作为触发键。发送序列最多 16 步，按原序保留重复，可延迟 0–86400 秒并整组重复 1–8 次，总输入事件最多 240 个。设置页切换窗口的快捷键仍要求 Ctrl 或 Alt。
+
+通用编辑器使用 `HotkeyList` 弹窗。“工具箱 → 按键映射”直接编辑同一类触发与发送规则。新映射保存为暂停，启用后全局占用触发键。工具拒绝发送序列包含本映射的触发键。
 
 `HotkeyRegistrationHub` 在唯一 WindowsGlobalHotkeys 线程引用计数共享同组合；设置功能与多个规则可各自收到通知，暂停/删除/停止最后使用者才 UnregisterHotKey。没有 timer、轮询、键盘 hook 或键入内容记录。Observe 首先发布计数零基线，新 WM_HOTKEY 增加事件计数；占用导致 Unknown 和原因，不拆掉其他资源的有效订阅。Engine 的独立 Event 条件处理新计数，初始/重连不回放，动作/延迟忙时不积压，动作结束消费事件并释放候选；只支持根 Event + Command，暂不支持 Event 与 AND/OR/Desired 混合。
 

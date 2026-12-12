@@ -4,11 +4,11 @@
 
 ## 限定验证
 
-- 功能改动先按diff维护tools/change-test-suites.txt，列完整测试类或精确方法。运行pwsh -File tools/test-core.ps1；Linux入口bash tools/test-core.sh只选平台支持项。
+- 在仓库根目录使用 PowerShell 7。按本次 diff 更新 [tools/change-test-suites.txt](../../tools/change-test-suites.txt)，每行写完整测试类或精确方法，执行 `pwsh -NoProfile -File tools/test-core.ps1`。临时缩小范围可加 `-SuiteFile <清单路径>`。Linux 用 `bash tools/test-core.sh <清单路径>`，只选支持项。
 - 修复只复查受影响项，保留其他有效结果；不机械重跑全套/全UI/全原生/媒体。CI范围与本机一致，发布复用准确main检查。
 - 构建受影响项目即可；需要交付应用时才用统一打包入口。临时实机夹具优先现有工具/framework-dependent，证据明确区分合成、真实API、UI草稿与真实配置链路。
-- 文档轮只检查diff、内容、链接、隐私；不改测试清单、不构建/启停应用、不新发版。性能只按 [政策](performance.md) 的触发条件测量。
-- SDK按global.json、依赖按lock files，复用系统SDK/NuGet缓存。工具/环境失败不能记为通过。
+- 纯文档改动只核对内容、链接、隐私与 `git diff --check`。`pwsh -NoProfile -File tools/check-docs.ps1 README.md docs/development/code-map.md` 可指定文档，省略路径时检查当前入口与开发、产品、架构和用户文档。工具检查行内相对链接、简单标题锚点、旧清单和过期命令，不访问网络。文档轮不改测试清单、不构建或重启应用。性能按[政策](performance.md)规定的场景测量。
+- SDK 按 `global.json`，依赖按锁文件，复用系统 SDK 和 NuGet 缓存。例如只构建工作台可运行 `dotnet build src/Axiom.WinUI/Axiom.WinUI.csproj -c Release -p:Platform=x64 -p:RestoreLockedMode=true`。工具或环境失败需单独报告。
 
 ## 提交
 

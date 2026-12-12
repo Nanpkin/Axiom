@@ -12,9 +12,9 @@
 
 时段内一次检测也使用任务独立资源。Engine发出Command时可携带冻结的内部`CommandOrigin`（规则ID/版本及原事件来源和值），供Host核对本次时段执行及持久化结果；默认手动Command来源为空，Provider调用参数及wire不扩展，不允许从共享动作目标反推是哪条规则。新检测明确选择“有效时段内晚启动可执行”的策略，原精准钟点与间隔默认不补发的行为不改变；成功终止、有限失败重试和未确认不重发由该适配器负责，不更改Engine默认不重试。
 
-`IAutomationTaskBackend` 声明实际支持的 `TaskCombination`，负责该组合的读取、持久化、版本检查、运行生命周期和删除；`AutomationTaskRouter` 拒绝未接通及重复组合。宿主注册适配器，不能因为两个描述存在就假定它们能够组合执行。跨不同后端修改现有任务目前拒绝，用户需新建；不尝试跨存储非原子迁移。
+`IAutomationTaskBackend` 声明实际支持的 `TaskCombination`，负责该组合的读取、持久化、版本检查、运行生命周期和删除；`AutomationTaskRouter` 拒绝未接通及重复组合。宿主注册适配器，不能因为两个描述存在就假定它们能够组合执行。Host 拒绝用原 ID 跨后端保存。编辑器在 HDR 和通用动作之间切换时，提示用户另存为新 ID、版本 0 的暂停任务，原任务保持不变。已保存但当前能力缺失的任务以自动暂停显示，保留原配置，可按原版本删除，其他任务照常加载。
 
-WinUI 经 `AutomationProtocol` 的受权本地管道读取目录及任务，提交通用 save/delete/read/shutdown。SID 与会话来自 OS，不能相信请求中的身份；有大小、并发和期限上限。JSON以UTF-8传送Unicode正文，避免中文目录全部转为ASCII转义后挤占大小预算；仍保留262144字节帧上限、严格未知字段检查和完整往返，不截断目录/任务或放宽上限。UI 不碰 Provider 或数据库，不轮询。
+WinUI 经 `AutomationProtocol` 的受权本地管道读取目录及任务，提交通用 save/delete/read/shutdown。SID 与会话来自 OS，不能相信请求中的身份；有大小、并发和期限上限。JSON以UTF-8传送Unicode正文，避免中文目录全部转为ASCII转义后挤占大小预算；仍保留262144字节帧上限、严格未知字段检查和完整往返，不截断目录/任务或放宽上限。大快照在同一连接内分帧，见 [IPC 约定](../architecture/ipc.md#工作台任务快照与活动)。UI 不访问 Provider 或数据库。
 
 ## 接入一种能力
 
@@ -27,7 +27,7 @@ WinUI 经 `AutomationProtocol` 的受权本地管道读取目录及任务，提�
 
 `GameHdrTaskBackend` 是首个兼容适配器，`GameHdrTasks` 映射旧 DTO，沿用旧 SQLite 数据与运行时；实际 RegisterRule 已调用通用编译器。旧 HDR 管道保留供 Agent/维护兼容。未来能力不能塞进 HDR 数据表或新增 UI 的 capability-ID 分支。
 
-`process.running` 检测 schema 2 声明通用 `ProcessSelection` 字段，以换行文本保存最多 128 个进程名，编译成 `RuleCondition.Any`；单进程规则从旧数据库映射到同一字段。组仅提供选择来源，修改组不改已保存任务；每个适配器合计最多 128 个不同目标的限制保持。该列表属于一种检测的参数，不表示通用 AND/OR 编辑已开放。目录验证只为该字段类型允许 32768 字符，其他类型保持 4096 的上限。
+`process.running` 检测 schema 2 声明通用 `ProcessSelection` 字段，以换行文本保存最多 128 个进程名，编译成 `RuleCondition.Any`；单进程规则从旧数据库映射到同一字段。组仅提供选择来源，修改组不改已保存任务；每个适配器合计最多 128 个不同目标的限制保持。进程名单是单项检测的参数，和组合条件树分别校验。字段长度按各自声明限制。
 
 `ProgramPlugin` 是第二组真实能力：`process.running` / `process.exited` 与 `program.start` / `program.close`。退出检测复用运行观察，Not(Any) 保持 Unknown；正常/强制关闭只匹配完整路径、当前用户与会话。
 

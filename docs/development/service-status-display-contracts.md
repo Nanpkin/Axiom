@@ -24,7 +24,7 @@
 
 ## 运行和验证边界
 
-本机需要 Windows 11 x64、仓库固定 .NET 10 SDK/运行时、WinUI Windows App Runtime 1.8，以及当前账户对 `EventLog` 的查询权限。双击仓库根目录的 `Start Axiom Status.cmd`，或运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/run-status.ps1`；入口使用 Windows 自带 PowerShell，无需 `pwsh` 在 PATH 中。入口完成 locked restore/Release build，启动 UI 和独立宿主，UI 首次显示后自动请求观察。宿主控制台按 Enter 显式退出。UI 退出只释放需求，不终止宿主。Windows opt-in smoke 脚本只查询/订阅/暂停，不安装或控制系统服务。
+本机需要 Windows 11 x64、仓库固定 .NET 10 SDK/运行时、WinUI Windows App Runtime 1.8，以及当前账户对 `EventLog` 的查询权限。双击仓库根目录的 `Start Axiom Status.cmd`，或运行 `pwsh -NoProfile -File tools/run-status.ps1`。入口完成 locked restore/Release build，启动 UI 和独立宿主，UI 首次显示后自动请求观察。宿主控制台按 Enter 显式退出。UI 退出只释放需求，不终止宿主。Windows opt-in smoke 脚本只查询/订阅/暂停，不安装或控制系统服务。
 
 0005 的 UI 总览与详情只消费上述 Pipe 消息：七值状态由 SCM 最近报告值决定，Unknown/暂停/断连都清除当前已知状态；暂停前的时间如果显示，必须带“暂停前记录”标记。重试为显式动作，界面没有自动轮询。UI 的文字和视觉布局不改变 Provider/Engine/IPC 语义。
 
