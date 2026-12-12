@@ -461,6 +461,9 @@ public sealed partial class WorkbenchWindow : Window
         if (busy || closed) return;
         if (string.IsNullOrWhiteSpace(editor.Title) || !EditorCanSave)
         { ShowNotice("请填写名称，并补齐有效检测条件和兼容动作。"); return; }
+        var saved = status?.Tasks.FirstOrDefault(x => x.Id == editor.Id);
+        if (WorkbenchPresentation.ConfirmHdrEdit(saved) &&
+            !await ConfirmAsync("保存对 HDR 任务的修改？", ActionWarning(saved!.Action), "保存修改")) return;
         await MutateAsync(new(1, "save", Guid.NewGuid().ToString("N"), Task: editor.Build()), "saved", "任务已保存。", true);
     }
     private async Task ToggleRuleAsync(AutomationTask rule)
@@ -474,7 +477,8 @@ public sealed partial class WorkbenchWindow : Window
     private async Task DeleteAsync()
     {
         if (busy || closed || editor.Version == 0) return;
-        if (!await ConfirmAsync("删除这个任务？", "删除后停止检测。" + (editor.Action is null ? "" : ActionWarning(editor.Action)), "删除")) return;
+        var saved = status?.Tasks.FirstOrDefault(x => x.Id == editor.Id);
+        if (!await ConfirmAsync("删除这个任务？", "删除后停止检测。" + (saved is { Paused: false } ? ActionWarning(saved.Action) : ""), "删除")) return;
         await MutateAsync(new(1, "delete", Guid.NewGuid().ToString("N"), Id: editor.Id, ExpectedVersion: editor.Version), "deleted", "任务已删除。", true);
     }
     private async Task MutateAsync(AutomationMessage request, string expected, string message, bool leaveEditor)

@@ -4,6 +4,11 @@ namespace Axiom.WinUI;
 
 internal static class WorkbenchPresentation
 {
+    // The contract exposes the action warning but no per-rule live HDR ownership.
+    // Check the persisted action, even when a draft now selects something else.
+    public static bool ConfirmHdrEdit(AutomationTask? saved) =>
+        saved is { Version: > 0, Paused: false, Action.CapabilityId: "display.hdr" };
+
     internal sealed record ActivityGroup(ActivityRecord Latest, DateTimeOffset FirstAtUtc, DateTimeOffset LastAtUtc, int Count);
 
     // Adjacent identical records share one row; durable history and page cursors stay intact.
