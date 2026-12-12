@@ -459,7 +459,9 @@ public sealed partial class WorkbenchWindow : Window
     }
     private async Task StopBackendAsync()
     {
-        if (busy || closed || !await ConfirmAsync("停止后台并退出？", "所有任务将停止检测，直到下次手动打开或登录自动启动。请先让正在执行的任务正常结束。", "停止并退出")) return;
+        var message = "所有任务将停止检测，直到下次手动打开或登录自动启动。请先让正在执行的任务正常结束。";
+        if (GameModeDirty) message += "\n\n游戏模式还有未保存的更改。继续退出将放弃这些更改。";
+        if (busy || closed || !await ConfirmAsync("停止后台并退出？", message, "停止并退出")) return;
         SetBusy(true);
         try
         {

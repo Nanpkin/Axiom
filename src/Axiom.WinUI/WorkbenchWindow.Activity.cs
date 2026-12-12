@@ -31,6 +31,7 @@ public sealed partial class WorkbenchWindow
     {
         if (busy || closed) return;
         ResetActivityFilter();
+        notice.IsOpen = false;
         activityRuleId = task?.Id; activityRuleTitle = task?.Title;
         detailPage = null; page = Page.Activity; pageScrollToTop = true;
         Render(); await RefreshAsync();
