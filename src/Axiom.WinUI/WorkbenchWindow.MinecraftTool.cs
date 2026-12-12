@@ -55,7 +55,8 @@ public sealed partial class WorkbenchWindow
             actions.Children.Add(pause);
         }
         var results = Action("查看执行结果");
-        results.Click += async (_, _) => { page = Page.Activity; Render(); await RefreshAsync(); };
+        results.IsEnabled = task is not null;
+        results.Click += async (_, _) => await OpenActivityAsync(task);
         actions.Children.Add(results);
         body.Children.Add(actions); content.Children.Add(Card(body));
     }

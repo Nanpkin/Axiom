@@ -18,6 +18,23 @@ public sealed partial class WorkbenchWindow
     private long? activityBeforeId;
     private readonly Stack<long?> activityPositions = [];
     private bool activityScrollToTop;
+    private string? activityRuleId, activityRuleTitle;
+
+    private void ResetActivityFilter()
+    {
+        activityRuleId = activityRuleTitle = null;
+        activity = null; activityBeforeId = null; activityError = null; activityPositions.Clear();
+        selectedActivity = null; activityDetail = null; activityRestoreScroll = false;
+    }
+
+    private async Task OpenActivityAsync(AutomationTask? task)
+    {
+        if (busy || closed) return;
+        ResetActivityFilter();
+        activityRuleId = task?.Id; activityRuleTitle = task?.Title;
+        detailPage = null; page = Page.Activity; pageScrollToTop = true;
+        Render(); await RefreshAsync();
+    }
 
     private int CalculateActivityPageSize()
     {
@@ -39,12 +56,22 @@ public sealed partial class WorkbenchWindow
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actions.Children.Add(RefreshButton());
-        var clear = Action("清除 7 天前的记录");
-        clear.IsEnabled = reachable && activity is not null;
-        clear.Click += async (_, _) => await ClearOldActivityAsync();
-        Grid.SetColumn(clear, 1); actions.Children.Add(clear);
+        if (activityRuleId is not null)
+        {
+            pageSubtitle.Text = "仅查看此规则的活动 · " + activityRuleTitle;
+            var all = Action("查看全部活动");
+            all.Click += async (_, _) => await OpenActivityAsync(null);
+            Grid.SetColumn(all, 1); actions.Children.Add(all);
+        }
+        else
+        {
+            var clear = Action("清除 7 天前的记录");
+            clear.IsEnabled = reachable && activity is not null;
+            clear.Click += async (_, _) => await ClearOldActivityAsync();
+            Grid.SetColumn(clear, 1); actions.Children.Add(clear);
+            ToolTipService.SetToolTip(clear, "保留最近七天的记录，清理后无法撤销");
+        }
         toolbar.Children.Add(actions);
-        ToolTipService.SetToolTip(clear, "保留最近七天的记录，清理后无法撤销");
         pageTools.Children.Add(toolbar);
 
         if (activityError is not null || activity?.Error is not null || !reachable)
@@ -56,6 +83,7 @@ public sealed partial class WorkbenchWindow
                 HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8) });
             empty.Children.Add(Text(activity is null ? "活动记录尚未读取" : "这里还没有活动", 22, Ink, true));
             empty.Children.Add(Text(activity is null ? "连接后台后点击刷新，即可查看已保存的记录。" :
+                activityRuleId is not null && activityBeforeId is null ? "暂时没有关联到此规则的活动。较早版本未记录规则来源，可在全部活动中查看。" :
                 activityBeforeId is null ? "检测、执行与配置操作发生后，会按时间显示在这里。" : "更早的记录已被清理，可返回查看较新的活动。", 14, Muted));
             content.Children.Add(Card(empty, Surface, 28));
         }
@@ -171,6 +199,8 @@ public sealed partial class WorkbenchWindow
         heading.Children.Add(Badge(entry.Level switch { ActivityLevel.Success => "完成", ActivityLevel.Warning => "提醒", ActivityLevel.Error => "异常", _ => "信息" },
             entry.Level is not ActivityLevel.Success));
         if (!string.IsNullOrWhiteSpace(entry.Subject)) heading.Children.Add(Text(entry.Subject, 14, Accent));
+        if (activityRuleId is not null && entry.Rules?.FirstOrDefault(rule => rule.Id == activityRuleId) is { } origin)
+            heading.Children.Add(Text($"当时的规则版本 · {origin.Version}", 12, Muted));
         heading.Children.Add(Text(group.Count > 1
             ? $"本页连续 {group.Count} 次 · {group.FirstAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} – {group.LastAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
             : $"{entry.AtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}", 12, Muted));
@@ -205,8 +235,8 @@ public sealed partial class WorkbenchWindow
         try
         {
             var pageSize = CalculateActivityPageSize();
-            var response = await WorkbenchClient.RequestAsync(new(1, "read-activity", Guid.NewGuid().ToString("N"),
-                ActivityBeforeId: beforeId, ActivityPageSize: pageSize));
+            var response = await WorkbenchClient.RequestAsync(new(1, activityRuleId is null ? "read-activity" : "read-rule-activity",
+                Guid.NewGuid().ToString("N"), Id: activityRuleId, ActivityBeforeId: beforeId, ActivityPageSize: pageSize));
             if (response.Type != "activity" || response.Activity is null) throw new InvalidDataException(response.Error ?? "活动记录回复未确认。");
             activity = response.Activity; activityBeforeId = beforeId; activityError = null;
             activityScrollToTop = true;
