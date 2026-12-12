@@ -91,6 +91,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
         var id = Guid.NewGuid();
         var path = desired.Key.ResourceId;
         ActivityRule[]? origins = null;
+        var restoring = false;
         Guid round = default;
         try
         {
@@ -107,7 +108,8 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
                 round = rounds[path];
                 // Restore rules are synthetic. Capture the owning game rules while this
                 // round is still current, before a late receipt can race a configuration edit.
-                origins = desired.Origins.Any(o => o.RuleId == RestoreId(path))
+                restoring = desired.Origins.Any(o => o.RuleId == RestoreId(path));
+                origins = restoring
                     ? RoundOrigins(participants[path])
                     : [.. desired.Origins.Select(o => new ActivityRule(o.RuleId, o.RuleVersion))];
                 pendingApplies[path] = round;
@@ -119,7 +121,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
             {
                 var failure = response.Error ?? "HDR action was not confirmed.";
                 await gate.WaitAsync(CancellationToken.None);
-                try { SetStatus("切换失败", failure, origins: origins); }
+                try { SetStatus(restoring ? "恢复失败" : "切换失败", failure, origins: origins); }
                 finally { gate.Release(); }
                 return new(OutcomeStatus.Failed, failure, id, FailureKind.Permanent);
             }
@@ -147,7 +149,7 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
         catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException or InvalidOperationException)
         {
             await gate.WaitAsync(CancellationToken.None);
-            try { SetStatus("切换失败", error.Message, origins: origins); }
+            try { SetStatus(restoring ? "恢复失败" : "切换失败", error.Message, origins: origins); }
             finally { gate.Release(); }
             return new(OutcomeStatus.Failed, error.Message, id, FailureKind.Permanent);
         }
@@ -184,6 +186,26 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
         finally { gate.Release(); }
     }
 
+    public async Task<RuleStatus?> ReadRuleStatusAsync(string id, CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            var rule = rules.SingleOrDefault(r => r.Id == id);
+            if (rule is null) return null;
+            var now = DateTimeOffset.UtcNow;
+            if (!rule.Paused)
+            {
+                if (!agentConnected || !ready) return new(rule.Version, now, "进程状态未知", "等待会话程序确认进程快照");
+                if (overriddenPaths.Contains(rule.DisplayPath))
+                    return new(rule.Version, now, IsRunning(rule) ? "游戏运行中" : "游戏未运行", "检测到手动更改，本轮不自动恢复 HDR");
+                if (waitingForStart.Contains(id))
+                    return new(rule.Version, now, IsRunning(rule) ? "游戏已在运行" : "游戏未运行", "等待下一次启动，本次不接管 HDR");
+            }
+            return RuleStatusPresentation.Describe(engine.ReadRuleExecution(id), rule.Version, now);
+        }
+        finally { gate.Release(); }
+    }
     public async Task<GameHdrStatusDto> StatusAsync(CancellationToken token)
     {
         await gate.WaitAsync(token);
@@ -499,8 +521,9 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
             {
                 engine.TakeOverride(DisplayKey(path), sid, "HDR was changed outside Axiom");
                 overriddenPaths.Add(path);
+                var origins = RoundOrigins(participants[path]);
                 ReleaseRound(path);
-                SetStatus("已让出控制", "检测到 HDR 被手动更改，本次游戏退出后不会覆盖你的设置。 ");
+                SetStatus("已让出控制", "检测到 HDR 被手动更改，本次游戏退出后不会覆盖你的设置。 ", origins: origins);
             }
         }
     }

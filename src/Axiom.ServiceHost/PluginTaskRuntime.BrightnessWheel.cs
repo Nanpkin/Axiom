@@ -74,7 +74,7 @@ internal sealed partial class PluginTaskRuntime
             var saved = await database.SaveAsync(task, token);
             lock (statusGate)
             {
-                tasks = [.. tasks.Where(t => t.Id != saved.Id), saved]; wheelTakenOver = manual;
+                reader.Saved(saved); wheelTakenOver = manual;
                 if (!runtimeOnly) wheelConfigurationVersion = saved.Version;
             }
         }

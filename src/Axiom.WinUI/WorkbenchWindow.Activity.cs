@@ -33,7 +33,7 @@ public sealed partial class WorkbenchWindow
         ResetActivityFilter();
         notice.IsOpen = false;
         activityRuleId = task?.Id; activityRuleTitle = task?.Title;
-        detailPage = null; page = Page.Activity; pageScrollToTop = true;
+        route.Open(Page.Activity); pageScrollToTop = true;
         Render(); await RefreshAsync();
     }
 
@@ -45,8 +45,27 @@ public sealed partial class WorkbenchWindow
         // A card row contains a title, detail and metadata. Reserve the heading,
         // toolbar and date labels so a page contains only complete visible rows.
         var rowHeight = width < 600 ? 82 : 66;
-        var available = Math.Max(200, height - 50);
+        var available = Math.Max(100, height - 50 - (activityRuleId is null ? 0 : 160));
         return Math.Clamp((int)Math.Floor(available / rowHeight), 1, 64);
+    }
+
+    private void AddRuleStatus(ActivityPage page, RuleStatus status)
+    {
+        var body = Column(6);
+        var version = status.Version is long current ? $" · 版本 {current}" : "";
+        body.Children.Add(Text($"规则状态{version} · {status.ReadAtUtc.ToLocalTime():MM-dd HH:mm:ss} 读取", 13, Muted));
+        body.Children.Add(Text(status.Detection + " · " + status.Execution, 15, Ink, true));
+        AddResult("最近动作", page.LatestAction);
+        AddResult("最近释放或恢复", page.LatestRelease);
+        content.Children.Add(Card(body, Surface, 16));
+
+        void AddResult(string label, RuleActivityResult? result)
+        {
+            var summary = result is null ? (page.Error is null ? "暂无关联记录" : "记录不完整") :
+                $"{result.Title} · 版本 {result.Version} · {result.AtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+            body.Children.Add(Text(label + " · " + summary, 13,
+                result?.Level is ActivityLevel.Warning or ActivityLevel.Error ? Amber : Muted));
+        }
     }
 
     private void BuildActivity()
@@ -77,6 +96,7 @@ public sealed partial class WorkbenchWindow
 
         if (activityError is not null || activity?.Error is not null || !reachable)
             content.Children.Add(Card(Text(activityError ?? activity?.Error ?? "后台未连接，下面保留的是上次读取的记录。", 13, Amber), PaleAmber, 16));
+        if (activityRuleId is not null && activity?.CurrentRule is { } status) AddRuleStatus(activity, status);
         if (activity?.Records.Length is not > 0)
         {
             var empty = Column(12);
@@ -236,8 +256,11 @@ public sealed partial class WorkbenchWindow
         try
         {
             var pageSize = CalculateActivityPageSize();
-            var response = await WorkbenchClient.RequestAsync(new(1, activityRuleId is null ? "read-activity" : "read-rule-activity",
-                Guid.NewGuid().ToString("N"), Id: activityRuleId, ActivityBeforeId: beforeId, ActivityPageSize: pageSize));
+            var request = new AutomationMessage(1, activityRuleId is null ? "read-activity" : "read-rule-diagnostics",
+                Guid.NewGuid().ToString("N"), Id: activityRuleId, ActivityBeforeId: beforeId, ActivityPageSize: pageSize);
+            var response = await WorkbenchClient.RequestAsync(request);
+            if (request.Id is not null && response is { Type: "error", Error: "请求字段无效。" or "请求操作或字段无效。" })
+                response = await WorkbenchClient.RequestAsync(request with { Type = "read-rule-activity", RequestId = Guid.NewGuid().ToString("N") });
             if (response.Type != "activity" || response.Activity is null) throw new InvalidDataException(response.Error ?? "活动记录回复未确认。");
             activity = response.Activity; activityBeforeId = beforeId; activityError = null;
             activityScrollToTop = true;

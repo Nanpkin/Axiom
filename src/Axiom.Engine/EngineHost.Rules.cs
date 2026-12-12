@@ -209,6 +209,28 @@ public sealed partial class EngineHost
             return new(id, rule.Definition.Version, rule.InputRevision, rule.Value, rule.Reason, rule.Evaluations);
         }
     }
+    // Read the evaluation and resource decision in one generation. A resource receipt
+    // may belong to an earlier winner, so it is deliberately excluded from this view.
+    public RuleExecutionView? ReadRuleExecution(string id)
+    {
+        lock (gate)
+        {
+            RequireAutomation();
+            if (!rules.TryGetValue(id, out var rule)) return null;
+            var action = rule.Definition.Action;
+            var decision = decisions[action.Key];
+            bool Owns(Work work) => !work.Manual && work.Origins.Any(o =>
+                o.RuleId == id && o.RuleVersion == rule.Definition.Version);
+            DecisionStatus? workStatus = null;
+            if (flights.TryGetValue(action.Key, out var flight) && Owns(flight.Work))
+                workStatus = flight.TimedOut ? DecisionStatus.Unknown : DecisionStatus.Running;
+            else if (pendingByKey.TryGetValue(action.Key, out var pending) && Owns(pending.Value))
+                workStatus = DecisionStatus.Queued;
+            return new(rule.Definition.Version, rule.Value, rule.Reason, rule.Definition.Condition.Kind,
+                action.Kind, ActiveAction(rule) is not null, decision.Winners.Contains(id),
+                decision.Status, decision.Reason, workStatus, rule.AutomaticPauseReason);
+        }
+    }
     public ResourceDecision GetDecision(ResourceKey key)
     {
         lock (gate)

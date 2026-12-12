@@ -104,6 +104,10 @@ public sealed class GameHdrPersistenceTests
                 }
                 else if (change == "exit-in-snapshot") await Process("game.exe", false);
                 await engine.WaitForIdleAsync();
+                if (change == "already-running")
+                    Assert.Contains("等待下一次启动", (await runtime.ReadRuleStatusAsync(other.Id, default))!.Execution);
+                if (change == "manual-change")
+                    Assert.Contains("不自动恢复", (await runtime.ReadRuleStatusAsync(game.Id, default))!.Execution);
                 if (change != "exit-in-snapshot")
                 {
                     Assert.Single(writes);
@@ -169,7 +173,9 @@ public sealed class GameHdrPersistenceTests
                 Assert.True(canceledAfterWrite); Assert.Equal(2, applies); Assert.False(display.Enabled);
                 Assert.Equal(2, reads); // Initial discovery plus one fresh post-receipt read.
                 Assert.Equal("已恢复", (await runtime.StatusAsync(default)).State);
-                var page = await journal.ReadAsync(null, 64, default, saved.Id);
+                var page = await journal.ReadAsync(null, 64, default, saved.Id, includeResults: true);
+                Assert.Equal("已恢复", page.LatestRelease!.Title);
+                Assert.Equal(saved.Version, page.LatestRelease.Version);
                 Assert.Contains(page.Records, r => r.Event.Title == "已切换");
                 var restore = Assert.Single(page.Records, r => r.Event.Title == "已恢复");
                 var source = Assert.Single((await journal.ReadDetailAsync(restore.Id, default))!.Event.Rules!);

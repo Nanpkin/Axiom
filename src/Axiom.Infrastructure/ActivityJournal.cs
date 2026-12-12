@@ -10,7 +10,7 @@ public sealed class ActivityJournal : IActivityHistory, IAsyncDisposable
     private abstract record Work;
     private sealed record DetailWork(long Id, CancellationToken Token, TaskCompletionSource<ActivityRecord?> Done) : Work;
     private sealed record AppendWork(ActivityEvent Entry) : Work;
-    private sealed record ReadWork(long? BeforeId, int PageSize, CancellationToken Token, TaskCompletionSource<ActivityPage> Done, string? RuleId) : Work;
+    private sealed record ReadWork(long? BeforeId, int PageSize, CancellationToken Token, TaskCompletionSource<ActivityPage> Done, string? RuleId, bool IncludeResults) : Work;
     private sealed record ClearWork(DateTimeOffset BeforeUtc, CancellationToken Token, TaskCompletionSource<ActivityCleanupResult> Done) : Work;
     private readonly Channel<Work> queue = Channel.CreateBounded<Work>(new BoundedChannelOptions(512)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait, AllowSynchronousContinuations = false });
@@ -33,10 +33,10 @@ public sealed class ActivityJournal : IActivityHistory, IAsyncDisposable
         if (!queue.Writer.TryWrite(new AppendWork(entry))) Interlocked.Increment(ref missed);
     }
 
-    public async Task<ActivityPage> ReadAsync(long? beforeId, int pageSize, CancellationToken token, string? ruleId = null)
+    public async Task<ActivityPage> ReadAsync(long? beforeId, int pageSize, CancellationToken token, string? ruleId = null, bool includeResults = false)
     {
         var done = new TaskCompletionSource<ActivityPage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await queue.Writer.WriteAsync(new ReadWork(beforeId, pageSize, token, done, ruleId), token);
+        await queue.Writer.WriteAsync(new ReadWork(beforeId, pageSize, token, done, ruleId, includeResults), token);
         return await done.Task.WaitAsync(token);
     }
 
@@ -84,7 +84,7 @@ public sealed class ActivityJournal : IActivityHistory, IAsyncDisposable
                         break;
                     case ReadWork read:
                         read.Token.ThrowIfCancellationRequested();
-                        var page = store?.Read(read.BeforeId, read.PageSize, read.RuleId) ?? new ActivityPage([], null);
+                        var page = store?.Read(read.BeforeId, read.PageSize, read.RuleId, read.IncludeResults) ?? new ActivityPage([], null);
                         var missing = Interlocked.Read(ref missed);
                         read.Done.SetResult(page with { Error = store is null ? "活动记录存储不可用：" + writeError : missing == 0 ? null :
                             $"本次后台运行中有 {missing} 条活动未能保存。" + (writeError is null ? "记录较多，请稍后刷新。" : "存储错误：" + writeError) });

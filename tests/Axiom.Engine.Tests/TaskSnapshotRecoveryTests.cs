@@ -85,10 +85,13 @@ public sealed class TaskSnapshotRecoveryTests
             var state = snapshot.RunStates.Single(t => t.TaskId == old.Id);
             Assert.True(state.AutomaticallyPaused);
             Assert.Contains("暂不可用", state.Reason);
+            Assert.Contains("暂不可用", (await runtime.ReadRuleStatusAsync(old.Id, default))!.Detection);
+            Assert.Contains("已暂停", (await runtime.ReadRuleStatusAsync(healthy.Id, default))!.Execution);
             var owner = await router.FindOwnerAsync(old.Id, default);
             Assert.Same(runtime, owner);
             await Assert.ThrowsAsync<InvalidOperationException>(() => owner!.DeleteAsync(old.Id, old.Version + 1, default));
             await owner!.DeleteAsync(old.Id, old.Version, default);
+            Assert.Null(await runtime.ReadRuleStatusAsync(old.Id, default));
             Assert.Null(await router.FindOwnerAsync(old.Id, default));
             Assert.Equal(healthy.Id, Assert.Single((await runtime.ReadAsync(default)).Tasks).Id);
             Assert.Equal(healthy.Id, Assert.Single(await store.ListAsync()).Id);

@@ -5,8 +5,9 @@ using Axiom.Infrastructure;
 
 namespace Axiom.ServiceHost;
 
-internal sealed class GameHdrTaskBackend(GameHdrRuntime runtime, string principal, ResourceScope scope) : IAutomationTaskBackend
+internal sealed class GameHdrTaskBackend(GameHdrRuntime runtime, string principal, ResourceScope scope) : IAutomationTaskBackend, IRuleStatusSource
 {
+    public Task<RuleStatus?> ReadRuleStatusAsync(string id, CancellationToken token) => runtime.ReadRuleStatusAsync(id, token);
     public ImmutableArray<TaskCombination> Combinations => [new("process.running", "display.hdr")];
     public async Task<AutomationSnapshot> ReadAsync(CancellationToken token)
     {

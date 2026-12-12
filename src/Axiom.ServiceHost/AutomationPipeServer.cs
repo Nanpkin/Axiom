@@ -155,9 +155,19 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                     await AutomationProtocol.WriteAsync(pipe, new(1, "activity-detail", request.RequestId, ActivityDetail: record), deadline.Token);
                     return;
                 }
-                if (request.Type is "read-activity" or "read-rule-activity")
+                if (request.Type is "read-activity" or "read-rule-activity" or "read-rule-diagnostics")
                 {
-                    var activity = await engine.ReadActivityAsync(actualSid!, request.ActivityBeforeId, request.ActivityPageSize ?? SqliteActivityStore.DefaultPageSize, deadline.Token, request.Id);
+                    var diagnostics = request.Type == "read-rule-diagnostics";
+                    var activity = await engine.ReadActivityAsync(actualSid!, request.ActivityBeforeId, request.ActivityPageSize ?? SqliteActivityStore.DefaultPageSize, deadline.Token, request.Id, diagnostics);
+                    if (diagnostics)
+                    {
+                        RuleStatus? current = null;
+                        foreach (var source in backends.OfType<IRuleStatusSource>())
+                            if (await source.ReadRuleStatusAsync(request.Id!, deadline.Token) is { } status)
+                                current = current is null ? status : throw new InvalidOperationException("规则标识重复，无法确认状态。");
+                        activity = activity with { CurrentRule = current ??
+                            new(null, DateTimeOffset.UtcNow, "当前任务库中未找到这条规则", "仅显示已保留的历史活动。") };
+                    }
                     await AutomationProtocol.WriteAsync(pipe, new(1, "activity", request.RequestId, Activity: activity), deadline.Token);
                     return;
                 }

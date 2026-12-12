@@ -11,7 +11,7 @@ namespace Axiom.ServiceHost;
 
 // Shared runtime for explicitly registered plugins: no per-capability storage or pipe branches.
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapabilityExecutor, ILeasedDesiredExecutor, IAuthorizationPolicy, ICommandIdSource, IAutomationRuntimeLifetime, IAsyncDisposable
+internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleStatusSource, ICapabilityExecutor, ILeasedDesiredExecutor, IAuthorizationPolicy, ICommandIdSource, IAutomationRuntimeLifetime, IAsyncDisposable
 {
     private readonly EngineHost engine;
     private readonly DeadlineScheduler scheduler;
@@ -28,9 +28,8 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
     private readonly HashSet<string> firedStartupTasks = [];
     private bool startupDispatched;
     private bool? firstBoot;
-    private AutomationTask[] tasks = [];
-    // Keep incompatible persisted tasks visible for repair/deletion, outside every execution and observation path.
-    private readonly Dictionary<string, AutomationTask> unavailableTasks = [];
+    private readonly PluginTaskReader reader;
+    private AutomationTask[] tasks => reader.Active;
     private CancellationTokenSource? watchCancel;
     private Task? watcher;
     private ResourceKey[] watching = [];
@@ -41,8 +40,6 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         (firstBoot is not null || !tasks.Any(t => !t.Paused && t.Detection.CapabilityId == AxiomStartupPlugin.CapabilityId && t.Detection.Parameters["frequency"] == "firstBoot"));
     private volatile bool stopping;
     private readonly object statusGate = new();
-    private string state = "等待条件", reason = "程序任务等待下一次状态变化。";
-    private DateTimeOffset at = DateTimeOffset.MinValue;
     public ImmutableArray<TaskCombination> Combinations { get; }
     public bool SupportsCompositeDetection => true;
     public PluginTaskRuntime(IEnumerable<IAutomationPlugin> plugins, SqliteAutomationTaskStore database, string sid, EngineHost activity, Func<uint>? bootIdentity = null, TimeProvider? windowTime = null,
@@ -62,12 +59,14 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
             b.Descriptor.Command && (b.Descriptor.Parameters != TaskInvocationCommands.Schema || b.ParametersKind != ScalarKind.Text)))
             throw new ArgumentException("插件组合重复，或未采用当前会话命令/保持唤醒/可恢复设置租约contract。");
         clock = new RuntimeClock(TimeProvider.System); scheduler = new(clock); engine = new(clock, scheduler, this); engine.Start();
+        reader = new(engine, clock, [.. compiler.Catalog.Where(c => c.Id != TrayTool.Trigger)],
+            [.. Combinations.Where(c => c.DetectionId != TrayTool.Trigger)]);
         engine.ConfigureAutomation(this, this);
         foreach (var binding in bindings.Values) engine.RegisterCapability(binding);
     }
     public async Task InitializeAsync()
     {
-        tasks = await database.ListAsync();
+        reader.Initialize(await database.ListAsync());
         InitializeGameMode();
         RestoreBrightnessWheelOverride();
         foreach (var task in tasks.Where(t => !IsWheelToolTask(t)))
@@ -80,11 +79,11 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
             }
             catch (ArgumentException error)
             {
-                if (!IsTrayToolTask(task)) unavailableTasks.Add(task.Id, task);
+                if (!IsTrayToolTask(task)) reader.Isolate(task);
                 Record("任务暂不可用", error.Message, ActivityLevel.Warning, task.Title, [new(task.Id, task.Version)]);
             }
         }
-        tasks = [.. tasks.Where(t => !unavailableTasks.ContainsKey(t.Id))];
+        reader.FinishInitialization();
         startupTasks = tasks.Where(t => !t.Paused && t.Detection.CapabilityId is AxiomStartupPlugin.CapabilityId or TrayTool.Trigger).ToImmutableDictionary(t => t.Id, t => t.Version);
         if (bindings.ContainsKey(AxiomStartupPlugin.CapabilityId))
         {
@@ -218,7 +217,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
             if (candidate > 128) throw new ArgumentException("启用的插件任务最多检测 128 个资源。");
             var saved = await database.SaveAsync(task, token);
             lock (statusGate)
-            { SetTaskRule(saved); unavailableTasks.Remove(saved.Id); tasks = tasks.Where(t => t.Id != saved.Id).Append(saved).ToArray(); PublishRunStates(); }
+            { SetTaskRule(saved); reader.Saved(saved); PublishRunStates(); }
             WakeRunConditions();
             await RefreshObservationAsync();
             await RefreshWindowTaskAsync(saved, token);
@@ -233,9 +232,9 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         await gate.WaitAsync(token);
         try
         {
-            var deletedTitle = tasks.FirstOrDefault(t => t.Id == id)?.Title ?? unavailableTasks.GetValueOrDefault(id)?.Title;
+            var deletedTitle = reader.Title(id);
             await database.DeleteAsync(id, expectedVersion, token);
-            lock (statusGate) { engine.RemoveRule(id); unavailableTasks.Remove(id); tasks = tasks.Where(t => t.Id != id).ToArray(); runPauses.Remove(id); PublishRunStates(); }
+            lock (statusGate) { engine.RemoveRule(id); reader.Deleted(id); PublishRunStates(); }
             WakeRunConditions();
             await RefreshObservationAsync(); Record("任务已删除", "尚未执行的动作已取消。", ActivityLevel.Success, deletedTitle, [new(id, expectedVersion)]);
         }
@@ -246,15 +245,14 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         await gate.WaitAsync(token);
         try
         {
-            lock (statusGate) return new([.. tasks.Where(t => !IsTrayToolTask(t) && !IsWheelToolTask(t)), .. unavailableTasks.Values], [.. compiler.Catalog.Where(c => c.Id != TrayTool.Trigger)], [.. Combinations.Where(c => c.DetectionId != TrayTool.Trigger)], DetectionAvailable, state, reason, at,
-                [.. engine.ReadSnapshot().States.Where(p => watching.Contains(p.Key) || p.Key == GameKey)
-                    .Select(p => TaskObservationPresentation.Describe(p.Value.Observation, observationReasons.GetValueOrDefault(p.Key), tasks)),
-                 .. tasks.Where(t => t.TimeWindow is not null).Select(t => new TaskObservation(t.Title + " · 时间限制",
-                    t.Paused ? "已暂停" : engine.GetRuleEvaluation(t.Id).Reason.StartsWith("OutsideTimeWindow", StringComparison.Ordinal)
-                        ? "上次触发已跳过：不在允许时段，进入时段不会补执行。"
-                        : t.TimeWindow!.Contains(clock.UtcNow, clock.LocalTimeZone) ? "读取时在允许时段；等待新的条件边沿。" : "读取时在时段外；新的触发将跳过。", t.Id))], CompositeDetectionVersion: 1, RunConditionsVersion: 1, RunStates: CurrentRunStates());
+            lock (statusGate) return reader.Snapshot(DetectionAvailable, watching, GameKey, observationReasons);
         }
         finally { gate.Release(); }
+    }
+    public Task<RuleStatus?> ReadRuleStatusAsync(string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (statusGate) return Task.FromResult(reader.Status(id));
     }
     private async Task RefreshObservationAsync(bool freshBaseline = false)
     {
@@ -460,7 +458,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         var now = DateTimeOffset.UtcNow;
         lock (statusGate)
         {
-            state = title; reason = ActivityText.Summary(detail); at = now;
+            reader.Record(title, detail, now);
             if (subject is null && rules is { Length: > 0 })
                 subject = string.Join("、", tasks.Where(t => rules.Any(r => r.Id == t.Id && r.Version == t.Version)).Select(t => t.Title));
         }

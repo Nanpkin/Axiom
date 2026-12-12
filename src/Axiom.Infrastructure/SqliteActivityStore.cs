@@ -72,7 +72,7 @@ public sealed class SqliteActivityStore : IDisposable
         transaction.Commit();
     }
 
-    public ActivityPage Read(long? beforeId, int pageSize = DefaultPageSize, string? ruleId = null)
+    public ActivityPage Read(long? beforeId, int pageSize = DefaultPageSize, string? ruleId = null, bool includeResults = false)
     {
         if (pageSize is < 1 or > MaximumPageSize) throw new ArgumentOutOfRangeException(nameof(pageSize));
         using var command = connection.CreateCommand();
@@ -91,7 +91,34 @@ public sealed class SqliteActivityStore : IDisposable
         while (reader.Read()) result.Add(ReadRecord(reader, summary: true));
         var more = result.Count > pageSize;
         if (more) result.RemoveAt(pageSize);
-        return new([.. result], more ? result[^1].Id : null);
+        var page = new ActivityPage([.. result], more ? result[^1].Id : null);
+        if (!includeResults || ruleId is null) return page;
+        reader.Close();
+        return page with { LatestAction = Latest(ruleId, false), LatestRelease = Latest(ruleId, true) };
+    }
+
+    // Read independently of the page cursor. Only known outcomes linked by rule ID
+    // qualify, never a task name or an arbitrary match in the free-form detail.
+    private RuleActivityResult? Latest(string ruleId, bool release)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT a.activity_id,a.version,r.at_utc,r.title,r.level
+            FROM activity_rules a JOIN activity_records r ON r.id=a.activity_id
+            WHERE a.rule_id=$rule AND (
+            """ + (release ? """
+            (r.category='自动化任务' AND r.title IN ('条件设置已释放','条件设置释放未确认','条件设置连接中断','保持唤醒连接中断'))
+            OR (r.category='自动化' AND r.title IN ('已恢复','恢复失败','已让出控制'))
+            """ : """
+            (r.category='自动化任务' AND r.title IN ('自动化动作已完成','自动化动作未完成','自动化动作未确认',
+            '定时Hosts已完成','定时Hosts未完成','托盘检查完成','托盘处理未完成','动作已跳过','首次启动已跳过',
+            '保持唤醒未完成','已保持唤醒','托盘跟随已启用','条件设置已确认','条件设置未完成','条件设置未确认','新范围未执行'))
+            OR (r.category='自动化' AND r.title IN ('已切换','切换失败'))
+            """) + ") ORDER BY a.activity_id DESC LIMIT 1;";
+        command.Parameters.AddWithValue("$rule", ruleId);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? new(reader.GetInt64(0), reader.GetInt64(1), new(reader.GetInt64(2), TimeSpan.Zero),
+            reader.GetString(3), (ActivityLevel)reader.GetInt32(4)) : null;
     }
 
     public ActivityRecord? ReadDetail(long id)
