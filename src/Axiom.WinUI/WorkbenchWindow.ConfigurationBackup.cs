@@ -12,7 +12,7 @@ public sealed partial class WorkbenchWindow
     {
         var body = Column(12);
         body.Children.Add(Text("手动导出", 17, Ink, true));
-        body.Children.Add(Text("包括规则、工具配置、程序组、Steam 设置、游戏模式、快捷键和草稿。文件为明文，可能包含程序路径、启动参数和个人信息，请妥善保管。", 14, Muted));
+        body.Children.Add(Text("仅导出已保存的规则、工具配置、程序组、Steam 设置、游戏模式、快捷键和草稿。文件为明文，可能包含程序路径、启动参数和个人信息，请妥善保管。", 14, Muted));
         var export = Action("导出配置");
         export.Click += async (_, _) => await TransferConfigurationAsync(false);
         body.Children.Add(export);
@@ -88,6 +88,7 @@ public sealed partial class WorkbenchWindow
             if (preview?.Summary is null || preview.Confirmation is null) throw new InvalidDataException("未收到恢复预览。");
             timeout.CancelAfter(TimeSpan.FromMinutes(5));
             var review = Column(10);
+            if (GameModeDirty) review.Children.Add(Text("游戏模式还有未保存的更改。继续恢复将放弃这些更改。", 14, Amber, true));
             review.Children.Add(Text("请只恢复可信备份。确认后会停止后台并替换下列配置，当前配置中未包含在备份里的项目会被移除。所有任务将暂停，快捷键、游戏模式与同步工具将关闭。", 14, Ink));
             review.Children.Add(new ScrollViewer { MaxHeight = 260, Content = Text(preview.Summary, 13, Muted) });
             if (await ShowDialogAsync(new ContentDialog
