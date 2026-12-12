@@ -343,7 +343,8 @@ internal sealed class GameHdrRuntime : ICapabilityExecutor, IAuthorizationPolicy
     public async Task StopAgentAsync()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await AgentRequestAsync(new(1, "shutdown", Guid.NewGuid().ToString("N")), timeout.Token);
+        var reply = await AgentRequestAsync(new(1, "shutdown", Guid.NewGuid().ToString("N")), timeout.Token);
+        if (reply.Type != "stopping" || reply.Error is not null) throw new IOException("会话程序未确认停止。");
     }
 
     public async Task EnsureSafeToStopAsync(CancellationToken token)

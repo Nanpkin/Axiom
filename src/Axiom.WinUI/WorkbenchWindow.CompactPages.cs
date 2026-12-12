@@ -95,6 +95,7 @@ public sealed partial class WorkbenchWindow
                 case "游戏模式 Wiki": BuildGameModeWiki(); break;
                 case "快捷键": BuildShortcutSettings(); break;
                 case "登录启动": BuildStartupSettings(); break;
+                case "配置备份与恢复": BuildConfigurationBackup(); break;
                 case "停止与退出": BuildStopSettings(); break;
             }
             return;
@@ -105,6 +106,7 @@ public sealed partial class WorkbenchWindow
         AddSettingsEntry("游戏模式", "\uE7FC", "手动与按程序自动开启");
         AddSettingsEntry("快捷键", "\uE765", "管理全局按键组合");
         AddSettingsEntry("登录启动", "\uE7E8", "登录 Windows 后在后台运行");
+        AddSettingsEntry("配置备份与恢复", "\uE74E", "手动导出到本机，恢复前预览差异");
         AddSettingsEntry("停止与退出", "\uE711", "停止所有任务并退出后台");
         pageTools.Children.Add(RefreshButton());
     }

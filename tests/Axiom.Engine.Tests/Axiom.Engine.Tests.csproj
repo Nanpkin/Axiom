@@ -3,6 +3,7 @@
     <Compile Include="../../src/Axiom.SessionAgent/SunshineCapabilityProvider.cs" Link="SunshineCapabilityProvider.cs" />
     <Compile Include="../../src/Axiom.ServiceHost/GameHdrRuntime.cs" Link="GameHdrRuntime.cs" />
     <Compile Include="../../src/Axiom.ServiceHost/HostLifecycle.cs" Link="HostLifecycle.cs" />
+    <Compile Include="../../src/Axiom.ServiceHost/ConfigurationSession.cs" Link="ConfigurationSession.cs" />
     <Compile Include="../../src/Axiom.ServiceHost/TaskObservationPresentation.cs" Link="TaskObservationPresentation.cs" />
     <Compile Include="../../src/Axiom.Providers.Windows/ScreenBrightRegions.cs" Link="ScreenBrightRegions.cs" />
     <Compile Include="../../src/Axiom.ServiceHost/PluginTaskRuntime.Hosts.cs" Link="PluginTaskRuntime.Hosts.cs" />

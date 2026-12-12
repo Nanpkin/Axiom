@@ -27,7 +27,8 @@ public sealed record AutomationMessage(int Version, string Type, string RequestI
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameModeSnapshot? GameMode = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ActivityRecord? ActivityDetail = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DetectionAvailable = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SnapshotBytes = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SnapshotBytes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConfigurationTransfer? Configuration = null);
 
 public sealed record LoginStartupStatus(bool Registered, bool CurrentLocation, bool LauncherAvailable, string? Error = null);
 
@@ -42,6 +43,15 @@ public static class AutomationProtocol
         Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
     public static void ValidateRequest(AutomationMessage request, DateTimeOffset now, bool shortcutAgent = false)
     {
+        if (request.Type is "export-configuration" or "preview-configuration")
+        {
+            if (shortcutAgent || (request.Type == "export-configuration" ? request.Configuration is not null :
+                request.Configuration is not { Bytes: > 0 and <= ConfigurationTransfer.MaximumBytes, Summary: null, Confirmation: null }))
+                throw new InvalidDataException("备份操作无效。");
+            ValidateRequest(request with { Type = "read-tray-tool", Configuration = null }, now);
+            return;
+        }
+        if (request.Configuration is not null) throw new InvalidDataException("备份字段不属于此操作。");
         if (request.SnapshotBytes is not null) throw new InvalidDataException("快照分帧只用于后台回执。");
         if (request.ActivityDetail is not null) throw new InvalidDataException("活动详情只用于后台回执。");
         if (request.Type == "read-rule-activity")

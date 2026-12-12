@@ -10,7 +10,7 @@ namespace Axiom.ServiceHost;
 
 internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend> backends,
     IAutomationRuntimeLifetime lifetime, string sid, CancellationTokenSource exit, LoginStartupRegistration startup, ShortcutCoordinator shortcuts,
-    EngineHost engine, WorkbenchUtilities utilities, UsageObservationController usage)
+    EngineHost engine, WorkbenchUtilities utilities, UsageObservationController usage, ConfigurationSession configuration)
 {
     private const int MaximumClients = LocalPipeFactory.AutomationMaximumClients;
     private readonly AutomationTaskRouter router = new(backends);
@@ -47,7 +47,6 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
     }
     private async Task HandleAsync(NamedPipeServerStream pipe)
     {
-        using (pipe)
         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
         {
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
@@ -62,6 +61,13 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                 GameHdrPipePeer.RequireSameSession(pipe, request.Type == "restore-shortcuts" ? "Axiom.SessionAgent.exe" : null);
                 AutomationProtocol.ValidateRequest(request, DateTimeOffset.UtcNow);
                 authorized = true;
+                if (request.Type is "export-configuration" or "preview-configuration")
+                {
+                    GameHdrPipePeer.RequireSameSession(pipe, "Axiom.WinUI.exe");
+                    await configuration.HandleAsync(pipe, request, backends.OfType<PluginTaskRuntime>().Single(),
+                        lifetime, exit, deadline);
+                    return;
+                }
                 if (request.Type == "watch-run-states")
                 {
                     var runtime = backends.OfType<PluginTaskRuntime>().Single();
@@ -213,6 +219,7 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                 try { await AutomationProtocol.WriteAsync(pipe, new(1, "error", request?.RequestId ?? "rejected", Error: error.Message), errorTimeout.Token); }
                 catch (Exception writeError) when (writeError is IOException or OperationCanceledException) { }
             }
+            finally { if (!configuration.Owns(pipe)) pipe.Dispose(); }
         }
     }
 }
