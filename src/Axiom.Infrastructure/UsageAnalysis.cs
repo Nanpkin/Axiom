@@ -347,7 +347,12 @@ public static class UsageAnalysis
                     DetectionCatalogIndices = detections.Select(id => capabilityOrder[id]),
                     ActionCatalogIndices = actions.Select(id => capabilityOrder[id]), index.Rows
                 }, CompactCatalogJson);
-                foreach (var handledPattern in compact["handledPatterns"]!.AsArray()) handledPattern!.AsObject().Remove("status");
+                foreach (var handledPattern in compact["handledPatterns"]!.AsArray())
+                {
+                    var item = handledPattern!.AsObject();
+                    item.Remove("status");
+                    foreach (var field in item.Where(pair => pair.Value is null).Select(pair => pair.Key).ToArray()) item.Remove(field);
+                }
                 compact["omissions"] = compact["omissions"]!.GetValue<string>() + "CatalogIndices零基引用capabilities。";
                 result = compact.ToJsonString(CompactCatalogJson);
             }

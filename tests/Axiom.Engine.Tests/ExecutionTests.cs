@@ -6,6 +6,31 @@ namespace Axiom.Engine.Tests;
 public sealed class ExecutionTests
 {
     [Fact(Timeout = 10000)]
+    public async Task FollowUsesKnownFalseAtStartupAndNeverTreatsUnknownAsFalse()
+    {
+        var executor = new ControlledExecutor();
+        using var f = new AutomationFixture(executor);
+        f.Update(true, Output);
+        var action = RuleAction.Follow(Output, StateValue.From(Schema, true), StateValue.From(Schema, false));
+        f.Engine.SetRule(new("follow", 1, "owner", ResourceScope.Machine, f.Rule().Condition, action));
+        f.Engine.StartExecution();
+        var hide = await executor.NextAsync();
+        Assert.False(hide.Desired!.Target.Boolean);
+        f.Update(false, Output); hide.Complete(); await f.Engine.WaitForIdleAsync();
+        f.Update(true);
+        var show = await executor.NextAsync();
+        Assert.True(show.Desired!.Target.Boolean);
+        f.Update(true, Output); show.Complete(); await f.Engine.WaitForIdleAsync();
+        f.Engine.Update(f.Source, ++f.Sequence, new(Input, StateQuality.Unknown, null, f.Clock.UtcNow));
+        Assert.Null(f.Engine.GetDecision(Output).Action);
+        await f.Engine.WaitForIdleAsync();
+        Assert.Equal(2, executor.Count);
+        f.Update(false);
+        var next = await executor.NextAsync();
+        Assert.False(next.Desired!.Target.Boolean);
+        next.Complete();
+    }
+    [Fact(Timeout = 10000)]
     public async Task ReceiptNeverFakesObservedSuccessAndFreshObservationConfirms()
     {
         var executor = new ControlledExecutor();

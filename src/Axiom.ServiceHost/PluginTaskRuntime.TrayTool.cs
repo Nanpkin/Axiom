@@ -38,6 +38,42 @@ internal sealed partial class PluginTaskRuntime
         int.TryParse(task.Action.Parameters.GetValueOrDefault("waitSeconds"), NumberStyles.None, CultureInfo.InvariantCulture, out var waitSeconds) &&
         waitSeconds is >= 1 and <= TrayCapabilities.MaximumWaitSeconds && task.Action.Parameters.GetValueOrDefault("delaySeconds") == "0";
 
+    private static bool FollowsTray(AutomationTask task) => task.Action.CapabilityId == ConditionRestoreCapabilities.TrayVisibility &&
+        task.Action.Parameters.GetValueOrDefault("followCondition") == "true";
+
+    private void CheckTrayOwnership(AutomationTask task)
+    {
+        if (task.Paused) return;
+        foreach (var other in tasks.Where(t => !t.Paused && t.Id != task.Id))
+            if ((FollowsTray(task) || FollowsTray(other)) && OverlappingTrayTargets(task.Action, other.Action))
+                throw new ArgumentException($"托盘持续跟随与“{other.Title}”控制相同程序，请先移除重复目标或暂停其中一项。");
+    }
+
+    internal static bool OverlappingTrayTargets(TaskInvocation left, TaskInvocation right)
+    {
+        static IEnumerable<(string Path, bool Versioned)> Targets(TaskInvocation action)
+        {
+            var p = action.Parameters;
+            if (action.CapabilityId == ConditionRestoreCapabilities.TrayVisibility)
+                yield return (ExecutablePaths.ValidatePath(p["executable"]), !string.IsNullOrEmpty(p.GetValueOrDefault("versionSource")));
+            else if (action.CapabilityId is TrayCapabilities.Hide or TrayCapabilities.Show)
+                foreach (var path in TrayCapabilities.ValidateTargets(action)) yield return (path, false);
+            else if (action.CapabilityId == "program.start" && p.GetValueOrDefault("hideTrayIcon") == "true")
+                yield return (ProgramCapabilities.TrayTarget(action), !string.IsNullOrEmpty(p.GetValueOrDefault("trayVersionSource")));
+        }
+        static bool Matches(string path, string versioned)
+        {
+            var parent = Path.GetDirectoryName(path.Replace('\\', '/'))!;
+            var folder = Path.GetFileName(parent);
+            return folder.Length == 71 && folder.StartsWith("sha256-", StringComparison.OrdinalIgnoreCase) &&
+                folder.Skip(7).All(Uri.IsHexDigit) &&
+                string.Equals(Path.GetDirectoryName(parent), Path.GetDirectoryName(Path.GetDirectoryName(versioned.Replace('\\', '/'))!), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(Path.GetFileName(path.Replace('\\', '/')), Path.GetFileName(versioned.Replace('\\', '/')), StringComparison.OrdinalIgnoreCase);
+        }
+        return Targets(left).Any(a => Targets(right).Any(b => a.Path.Equals(b.Path, StringComparison.OrdinalIgnoreCase) ||
+            a.Versioned && Matches(b.Path, a.Path) || b.Versioned && Matches(a.Path, b.Path)));
+    }
+
     private AutomationTask? TrayTask()
     {
         var task = tasks.SingleOrDefault(t => t.Id == TrayTool.TaskId);

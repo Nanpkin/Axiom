@@ -58,6 +58,13 @@ public sealed record RuleAction
     public ResourceKey Key { get; }
     public StateValue Value { get; }
     public bool IsIdempotent { get; }
+    public StateValue? WhenFalse { get; private init; }
+    public static RuleAction Follow(ResourceKey key, StateValue whenTrue, StateValue whenFalse)
+    {
+        if (whenTrue.Schema != whenFalse.Schema || whenTrue.Kind != whenFalse.Kind)
+            throw new ArgumentException("Both targets must use the same schema and scalar kind.");
+        return Desired(key, whenTrue) with { WhenFalse = whenFalse };
+    }
     private RuleAction(RuleActionKind kind, ResourceKey key, StateValue value, bool idempotent)
     {
         Kind = kind;

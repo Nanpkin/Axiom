@@ -40,8 +40,11 @@ internal sealed partial class PluginTaskRuntime
         lock (settingGate)
         {
             if (!settingAuthorizations.TryGetValue(key, out var item)) settingAuthorizations.Add(key, item = new(generation, authorized));
+            // A follower can write on later shell notifications. Revoke it immediately when
+            // direction or winner changes, even before the next desired operation is queued.
+            var superseded = item.Generation != generation && item.Lease?.CapturedSelection?.StartsWith("follow\n", StringComparison.Ordinal) == true;
             item.Generation = generation; item.Authorized = authorized;
-            if (!authorized && item.Lease is { } lease && MarkSettingRelease(lease)) release = lease;
+            if ((!authorized || superseded) && item.Lease is { } lease && MarkSettingRelease(lease)) release = lease;
         }
         if (release is not null) QueueSettingRelease(key, release);
     }
@@ -107,6 +110,8 @@ internal sealed partial class PluginTaskRuntime
         var selection = invocation.CapabilityId switch
         {
             HardwareBrightnessCapabilities.Set + ".restore" => invocation.Parameters.GetValueOrDefault("target"),
+            ConditionRestoreCapabilities.TrayVisibility when invocation.Parameters.GetValueOrDefault("followCondition") == "true" =>
+                "follow\n" + invocation.Parameters["executable"] + "\n" + invocation.Parameters.GetValueOrDefault("versionSource"),
             ConditionRestoreCapabilities.TrayVisibility when invocation.Parameters.TryGetValue("versionSource", out var source) =>
                 invocation.Parameters["executable"] + "\n" + source,
             _ => null
@@ -166,7 +171,7 @@ internal sealed partial class PluginTaskRuntime
             var authorization = SettingAuthorizationState(desired.Key, lease, desired.Generation);
             if (authorization == 0) throw new OperationCanceledException("设置条件已结束。");
             if (authorization == 1) return new(OutcomeStatus.Rejected, "设置代际已变化；原租约供当前代际更新，不将旧回执报告为当前结果。", id);
-            Record("条件设置已确认", receipt.Reason!, ActivityLevel.Success);
+            Record(invocation.Parameters.GetValueOrDefault("followCondition") == "true" ? "托盘跟随已启用" : "条件设置已确认", receipt.Reason!, ActivityLevel.Success);
             return new(OutcomeStatus.Succeeded, receipt.Reason!, id);
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))

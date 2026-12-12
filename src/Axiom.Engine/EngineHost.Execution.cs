@@ -259,7 +259,7 @@ public sealed partial class EngineHost
             if (observed?.Quality != StateQuality.Known || observed.Value == work.Action.Value) return false;
             if (executionStates.GetValueOrDefault(work.Key)?.ObservationFence is { } fence && observationVersions.GetValueOrDefault(work.Key) <= fence) return false;
         }
-        return work.Winners.All(id => rules.TryGetValue(id, out var rule) && rule.Value == TruthValue.True && Eligibility(rule) is null && WithinTimeWindow(rule) &&
+        return work.Winners.All(id => rules.TryGetValue(id, out var rule) && ActiveAction(rule) == work.Action && Eligibility(rule) is null && WithinTimeWindow(rule) &&
             (rule.Definition.Timing.MaximumInputAge is not { } age || rule.Definition.Condition.Dependencies.All(key =>
                 receivedAt.TryGetValue(key, out var at) && clock.MonotonicNow - at < age)));
     }

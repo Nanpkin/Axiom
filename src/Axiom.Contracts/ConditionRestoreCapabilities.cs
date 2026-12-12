@@ -12,13 +12,14 @@ public static class ConditionRestoreCapabilities
     public const string TrayVisibility = "tray.show.restore";
     public static TaskCapability TrayVisibilityDescriptor { get; } = Describe(TrayCapabilities.ShowDescriptor, TrayVisibility, "条件期间显示托盘图标，结束恢复") with
     {
-        Description = "条件成立时显示指定程序托盘，结束时恢复本轮最初的显示或隐藏状态。",
-        Fields = [new("executable", "目标程序", TaskFieldKind.FilePath, true, "选择一个已运行程序的完整 .exe 路径；固定本轮进程，不控制后来启动的替代实例。", null, 1024, [], BrowseLocalPath: true),
+        Description = "条件成立时显示托盘。默认结束恢复，可改为持续跟随条件显示或隐藏。",
+        Fields = [new("executable", "目标程序", TaskFieldKind.FilePath, true, "选择完整 .exe 路径。默认固定本轮进程，持续跟随时也等待后来启动的唯一匹配实例。", null, 1024, [], BrowseLocalPath: true),
             new("delaySeconds", "延迟执行（秒）", TaskFieldKind.Number, true, "条件持续满足后应用；首次已知成立也可应用。", "0", 8, [], 0, 86400),
+            new("followCondition", "持续跟随条件显示或隐藏", TaskFieldKind.Boolean, false, "条件成立显示，不成立隐藏。程序晚启动或重建图标时重新核对。未知、暂停或停止时不恢复。此模式优先于结束隐藏，普通隐藏无效时可移除已核验的原图标，显示依赖程序支持重建。", "false", 5, []),
             new("hideOnRelease", "控制结束时隐藏托盘", TaskFieldKind.Boolean, false, "开启后，断开、暂停或其他租约结束时尝试隐藏。普通隐藏未生效时可移除原图标注册，下次显示由程序重建。关闭则恢复连接前的可见性。", "false", 5, []),
             new("versionSource", "安装目录中的同名程序（可选）", TaskFieldKind.FilePath, false, "目标在 sha256-版本目录下时，可选择安装目录中的同名 exe。每轮仅匹配同一缓存目录下、与安装文件内容一致的运行实例。", "", 1024, [], BrowseLocalPath: true)],
-        Behavior = "先捕获当前进程及托盘可见性，再请求显示并确认。租约结束时，只有原进程及最后确认状态仍一致才操作；默认恢复最初可见性，可选择结束时隐藏。",
-        EditWarning = "仅支持一个完整程序路径及一个当前运行实例；目标须支持托盘重建，最多等待5秒。进程退出、托盘可见性被外部改变或无法确认时让出，不修改替代实例。持续隐藏工具不要同时包含同一目标。"
+        Behavior = "默认只在确认显示后恢复原状态或结束隐藏。持续跟随时，首次已知不成立也隐藏，延迟只用于条件成立后的显示。",
+        EditWarning = "仅控制唯一匹配实例。持续跟随会纠正外部可见性变化，并在进程重启后重新核验。移除注册后需目标支持重建，最多等待5秒。请勿与其他托盘控制重复配置。"
     };
     public static TaskCapability PlaybackDescriptor { get; } = Describe(AudioPlaybackCapabilities.Descriptor, Playback, "条件期间调整播放音量或静音，结束恢复");
     public static TaskCapability MicrophoneDescriptor { get; } = Describe(MicrophoneCapabilities.Descriptor, Microphone, "条件期间设置麦克风静音，结束恢复");
@@ -66,7 +67,9 @@ public static class ConditionRestoreCapabilities
         else if (invocation.CapabilityId == TrayVisibility)
         {
             if (!invocation.Parameters.TryGetValue("executable", out var path) || path.Any(char.IsControl) || path.Length > 1024 ||
-                invocation.Parameters.Keys.Any(key => key is not ("executable" or "delaySeconds" or "hideOnRelease" or "versionSource")) ||
+                invocation.Parameters.Keys.Any(key => key is not ("executable" or "delaySeconds" or "hideOnRelease" or "versionSource" or "followCondition" or "visible")) ||
+                invocation.Parameters.TryGetValue("followCondition", out var follow) && follow is not ("true" or "false") ||
+                invocation.Parameters.TryGetValue("visible", out var visible) && (follow != "true" || visible is not ("true" or "false")) ||
                 invocation.Parameters.TryGetValue("hideOnRelease", out var hide) && hide is not ("true" or "false"))
                 throw new ArgumentException("请填写一个完整程序路径、有效延迟和有效的结束隐藏设置。");
             var validatedPath = ExecutablePaths.ValidatePath(path);

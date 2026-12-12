@@ -27,6 +27,22 @@ public sealed class RestoreSwitchTests
     }
 
     [Fact]
+    public void FollowCompilesTwoDirectionsForOneResourceWithoutChangingOldRules()
+    {
+        var editor = Editor(TrayCapabilities.Show);
+        editor.SwitchRestore(Catalog);
+        var original = editor.Action!;
+        var compiler = Modules.SelectMany(m => m.Actions).Single(a => a.Descriptor.Id == original.CapabilityId);
+        var scope = ResourceScope.Machine;
+        var prior = compiler.Compile(original, scope);
+        Assert.Null(prior.WhenFalse);
+        var follow = compiler.Compile(original with { Parameters = original.Parameters.SetItem("followCondition", "true") }, scope);
+        Assert.Equal(prior.Key, follow.Key);
+        Assert.Equal("true", RestorableSettingInvocations.Decode(follow.Value.Text!).Parameters["visible"]);
+        Assert.Equal("false", RestorableSettingInvocations.Decode(follow.WhenFalse!.Text!).Parameters["visible"]);
+    }
+
+    [Fact]
     public void VersionedTrayUsesTheSameResourceAcrossCacheGenerations()
     {
         var editor = Editor(TrayCapabilities.Show, BluetoothDeviceCapabilities.Connected);

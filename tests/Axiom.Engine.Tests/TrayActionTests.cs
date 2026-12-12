@@ -13,6 +13,41 @@ public sealed class TrayActionTests
 {
     public TrayActionTests() => IconWindow.CleanupHistoricalRegistrations();
 
+    [Fact(Timeout = 30000)]
+    public async Task FollowHidesLateAndReaddedIconsShowsAndStopsWithoutRestoring()
+    {
+        using var target = new IconWindow(false, true, true);
+        await using var policy = WindowsTrayActions.FollowVisibility(Environment.ProcessPath!, null);
+        var state = new Dictionary<string, string>(RestoreParameters()) { ["followCondition"] = "true", ["visible"] = "false" };
+        var events = System.Threading.Channels.Channel.CreateUnbounded<string>();
+        ((ISettingProgress)policy).Changed += message => events.Writer.TryWrite(message);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(22));
+        async Task WaitFor(string text)
+        {
+            while (true)
+            {
+                var message = await events.Reader.ReadAsync(timeout.Token);
+                Assert.DoesNotContain("通知中断", message);
+                if (message.Contains(text)) return;
+            }
+        }
+        Assert.True((await policy.ApplyAsync(state, default)).Success);
+        await WaitFor("未发现可见");
+        target.Add(false);
+        await WaitFor("读回可见图标 0");
+        Assert.False(target.Exists(false));
+        await WaitFor("未发现可见");
+        target.Remove(false); target.Add(false);
+        await WaitFor("读回可见图标 0");
+        Assert.False(target.Exists(false));
+        state["visible"] = "true";
+        Assert.True((await policy.ApplyAsync(state, default)).Success);
+        await WaitFor("读回可见图标 1");
+        Assert.True(target.Exists(false));
+        Assert.True((await policy.ReleaseAsync(default)).Success);
+        Assert.True(target.Exists(false));
+    }
+
     [Fact]
     public void VersionedTrayAcceptsOnlySameRootAndExecutableWithAFullHashDirectory()
     {

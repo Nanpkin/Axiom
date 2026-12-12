@@ -70,7 +70,12 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         RestoreBrightnessWheelOverride();
         foreach (var task in tasks.Where(t => !IsWheelToolTask(t)))
         {
-            try { RequireSupportedTask(task); SetTaskRule(task); }
+            try
+            {
+                RequireSupportedTask(task);
+                if (FollowsTray(task)) CheckTrayOwnership(task);
+                SetTaskRule(task);
+            }
             catch (ArgumentException error) { Record("任务暂不可用", task.Title + "：" + error.Message, ActivityLevel.Warning); }
         }
         startupTasks = tasks.Where(t => !t.Paused && t.Detection.CapabilityId is AxiomStartupPlugin.CapabilityId or TrayTool.Trigger).ToImmutableDictionary(t => t.Id, t => t.Version);
@@ -195,6 +200,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         try
         {
             if (stopping) throw new InvalidOperationException("后台正在停止，请重新打开 Axiom。");
+            CheckTrayOwnership(task);
             var candidate = tasks.Where(t => t.Id != task.Id).Append(task).Where(t => !t.Paused && IsSupportedTask(t))
                 .SelectMany(t => { var rule = compiler.Compile(t, sid, scope); return rule.Condition.Dependencies.Append(rule.Action.Key).Where(k => bindings[k.CapabilityId].Descriptor.Observe); }).Concat(GameProcessKeys()).Distinct().Count();
             if (candidate > 128) throw new ArgumentException("启用的插件任务最多检测 128 个资源。");
@@ -315,6 +321,12 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
                             if (sample.Quality != StateQuality.Known && !string.IsNullOrWhiteSpace(sample.Reason))
                             {
                                 if (observationReasons.GetValueOrDefault(key) != sample.Reason) Record("检测暂不可用", (key.CapabilityId == ScreenContentCapabilities.Bright ? "主屏画面分析" : key.ResourceId) + "：" + sample.Reason, ActivityLevel.Warning);
+                                observationReasons[key] = sample.Reason;
+                            }
+                            else if (key.CapabilityId == ConditionRestoreCapabilities.TrayVisibility && sample.Reason?.StartsWith("托盘跟随：", StringComparison.Ordinal) == true)
+                            {
+                                if (observationReasons.GetValueOrDefault(key) != sample.Reason)
+                                    Record("托盘状态核对", sample.Reason, ActivityLevel.Information);
                                 observationReasons[key] = sample.Reason;
                             }
                             else if (key.CapabilityId is OnceTimeCapabilities.Due or ScreenContentCapabilities.Bright && !string.IsNullOrWhiteSpace(sample.Reason)) observationReasons[key] = sample.Reason;

@@ -317,6 +317,8 @@ public sealed partial class EngineHost
             if (now < activeAt) { rule.Reason = "MinimumDuration"; due = activeAt; }
             else { rule.Value = TruthValue.True; rule.Reason = "True"; }
         }
+        // A pending true transition is not evidence for the opposite target.
+        if (due.HasValue && rule.Definition.Action.WhenFalse is not null) rule.Value = TruthValue.Unknown;
         if (due is { } deadline)
             SetDeadline(("rule", rule.Definition.Id), deadline, () => { EvaluateRule(rule, false, fromDeadline: true); Recompute(rule.Definition.Action.Key); });
         else CancelDeadline(("rule", rule.Definition.Id));
@@ -362,11 +364,23 @@ public sealed partial class EngineHost
     }
     partial void ObservationRefreshed(ResourceKey key);
     partial void SnapshotArrived(Mutation mutation);
+    private static RuleAction? ActiveAction(RuntimeRule rule)
+    {
+        var action = rule.Definition.Action;
+        if (action.WhenFalse is not { } other) return rule.Value == TruthValue.True ? action : null;
+        return rule.Value switch
+        {
+            TruthValue.True => RuleAction.Desired(action.Key, action.Value),
+            TruthValue.False => RuleAction.Desired(action.Key, other),
+            _ => null
+        };
+    }
     private void Recompute(ResourceKey key)
     {
         var candidates = targetRules.TryGetValue(key, out var ids) ? ids.Select(id => rules[id])
-            .Where(rule => rule.Value == TruthValue.True && Eligibility(rule) is null)
-            .Select(rule => new RuleCandidate(rule.Definition.Id, rule.Definition.Principal, rule.Definition.Priority, rule.Definition.Action)) : [];
+            .Select(rule => (Rule: rule, Action: ActiveAction(rule)))
+            .Where(item => item.Action is not null && Eligibility(item.Rule) is null)
+            .Select(item => new RuleCandidate(item.Rule.Definition.Id, item.Rule.Definition.Principal, item.Rule.Definition.Priority, item.Action!)) : [];
         var result = RuleArbitrator.Resolve(candidates, overrides.ContainsKey(key));
         var winners = result.Winners.Select(x => x.RuleId).ToImmutableArray();
         var previous = decisions.GetValueOrDefault(key);

@@ -1,3 +1,6 @@
-Axiom.Engine.Tests.ProgramPluginTests
-Axiom.Engine.Tests.TrayActionTests.VersionedTrayAcceptsOnlySameRootAndExecutableWithAFullHashDirectory
+Axiom.Engine.Tests.ExecutionTests
+Axiom.Engine.Tests.ConditionRestoreTests
+Axiom.Engine.Tests.RestoreSwitchTests
+Axiom.Engine.Tests.TrayActionTests
+Axiom.Engine.Tests.TrayToolTests
 Axiom.Engine.Tests.UsageObservationTests.FullProductionCatalogAndMaximumObjectDictionaryFitExportWithoutDeviceIdentityOrLostParameters

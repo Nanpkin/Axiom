@@ -166,6 +166,18 @@ public static partial class WindowsTrayActions
                 !string.Equals(parameters.GetValueOrDefault("versionSource") ?? "", versionSource ?? "", StringComparison.OrdinalIgnoreCase))
             { RelinquishCore(); return new(false, "托盘目标路径变化，未操作替代程序。", false); }
             currentToken = token;
+            if (parameters.GetValueOrDefault("followCondition") == "true")
+            {
+                if (parameters.GetValueOrDefault("processId") != process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    return new(false, "目标进程已变化。", false);
+                var show = parameters["visible"] == "true";
+                hideOnRelease = !show;
+                if ((Read(token).Length > 0) != show) Write(show);
+                var count = Read(token).Length;
+                if ((count > 0) != show) return new(false, "托盘读回与目标不符。", false);
+                return new(true, show ? $"显示后读回可见图标 {count} 个。" :
+                    hideDetail?.Contains("移除", StringComparison.Ordinal) == true ? "已核验移除原注册，读回可见图标 0 个。" : "隐藏后读回可见图标 0 个。", false);
+            }
             var result = visibility.Apply(true, token);
             if (!result.Success) return result;
             hideOnRelease = parameters.GetValueOrDefault("hideOnRelease") == "true";

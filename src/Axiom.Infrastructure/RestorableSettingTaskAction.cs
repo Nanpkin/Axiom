@@ -12,6 +12,14 @@ public sealed class RestorableSettingTaskAction(TaskCapability descriptor, Actio
     public RuleAction Compile(TaskInvocation configuration, ResourceScope scope)
     {
         AutomationTaskCompiler.ValidateInvocation(configuration, Descriptor); validate(configuration);
+        if (configuration.CapabilityId == ConditionRestoreCapabilities.TrayVisibility &&
+            configuration.Parameters.GetValueOrDefault("followCondition") == "true")
+        {
+            StateValue Target(string visible) => StateValue.From(RestorableSettingInvocations.Schema,
+                RestorableSettingInvocations.Encode(configuration with
+                { Parameters = configuration.Parameters.Remove("hideOnRelease").SetItem("visible", visible) }));
+            return RuleAction.Follow(new(Descriptor.Id, resourceId(configuration), scope), Target("true"), Target("false"));
+        }
         return RuleAction.Desired(new(Descriptor.Id, resourceId(configuration), scope),
             StateValue.From(RestorableSettingInvocations.Schema, RestorableSettingInvocations.Encode(configuration)));
     }

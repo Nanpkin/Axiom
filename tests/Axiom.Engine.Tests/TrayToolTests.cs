@@ -12,6 +12,19 @@ namespace Axiom.Engine.Tests;
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 public sealed class TrayToolTests
 {
+    [Fact]
+    public void FollowerConflictsWithNewCacheGenerationInToolButNotUnrelatedDirectories()
+    {
+        TaskInvocation Action(string id, string path) => new(id, 1, ImmutableDictionary<string, string>.Empty
+            .Add("executable", path).Add("delaySeconds", "0"));
+        var follow = Action(ConditionRestoreCapabilities.TrayVisibility, $@"C:\Cache\sha256-{new string('a', 64)}\Test.exe");
+        follow = follow with { Parameters = follow.Parameters.Add("versionSource", @"C:\Installed\Test.exe").Add("followCondition", "true") };
+        var tool = Action(TrayCapabilities.Hide, $@"C:\Cache\sha256-{new string('b', 64)}\Test.exe");
+        Assert.True(PluginTaskRuntime.OverlappingTrayTargets(follow, tool));
+        Assert.True(PluginTaskRuntime.OverlappingTrayTargets(tool, follow));
+        Assert.False(PluginTaskRuntime.OverlappingTrayTargets(follow, Action(TrayCapabilities.Hide, @"C:\Other\Test.exe")));
+    }
+
     private static IAutomationPlugin[] Plugins => [new AxiomStartupPlugin(), new TrayPlugin(), new TrayToolPlugin()];
     private static TrayToolSettings Settings(long version = 0, bool enabled = true, string mode = TrayTool.Startup, string path = @"C:\Apps\TraySample.exe", int waitSeconds = 30) => new(version, enabled, mode, [path], waitSeconds);
     private static string NewDirectory() { var directory = Path.Combine(Path.GetTempPath(), "axiom-tray-tool-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory); return directory; }

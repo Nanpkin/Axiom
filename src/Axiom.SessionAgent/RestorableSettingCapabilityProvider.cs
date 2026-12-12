@@ -26,7 +26,7 @@ internal class RestorableSettingCapabilityProvider(string capabilityId,
     {
         var lease = leases.GetValueOrDefault(resource.ResourceId);
         return lease?.Target is { } target
-            ? new(resource, StateQuality.Known, RestorableSettingInvocations.Schema.Id, 1, Text: target, Reason: "Axiom本轮设置已读回确认；不是全系统持续观测。")
+            ? new(resource, StateQuality.Known, RestorableSettingInvocations.Schema.Id, 1, Text: target, Reason: lease.Progress ?? "Axiom本轮设置已读回确认；不是全系统持续观测。")
             : new(resource, StateQuality.Known, RestorableSettingInvocations.Schema.Id, 1, Text: "", Reason: "Axiom没有已确认的本轮设置租约；原设置基线尚未捕获。");
     }
     public async Task ObserveAsync(ProviderResource[] resources, Action<ProviderUpdate> publish, CancellationToken token)
@@ -57,6 +57,7 @@ internal class RestorableSettingCapabilityProvider(string capabilityId,
         {
             session = await create(invocation.Parameters, token);
             var lease = new Lease(this, id, session);
+            if (session is ISettingProgress progress) progress.Changed += lease.OnProgress;
             lock (gate) leases[id] = lease;
             session = null;
             lease.Initial = await lease.UpdateAsync(invocation, token);
@@ -88,6 +89,15 @@ internal class RestorableSettingCapabilityProvider(string capabilityId,
         private readonly SemaphoreSlim serial = new(1, 1);
         internal RestorableSettingResult Initial { get; set; } = new(false, "尚未确认应用。", false);
         internal string? Target;
+        internal string? Progress;
+        internal void OnProgress(string message)
+        {
+            lock (owner.gate)
+            {
+                Progress = message;
+                if (Target is not null && ReferenceEquals(owner.leases.GetValueOrDefault(id), this)) owner.Publish(id);
+            }
+        }
         private bool released;
         public async Task<RestorableSettingResult> UpdateAsync(TaskInvocation invocation, CancellationToken token)
         {
@@ -97,6 +107,7 @@ internal class RestorableSettingCapabilityProvider(string capabilityId,
             try
             {
                 if (released) return new(false, "设置租约已释放。", false);
+                lock (owner.gate) Progress = null;
                 var receipt = await session.ApplyAsync(invocation.Parameters, token);
                 lock (owner.gate) { Target = receipt.Success && receipt.Owned ? RestorableSettingInvocations.Encode(invocation) : null; owner.Publish(id); }
                 return receipt;
@@ -110,6 +121,7 @@ internal class RestorableSettingCapabilityProvider(string capabilityId,
             {
                 if (released) return new(true, "设置租约已释放。", false);
                 released = true;
+                if (session is ISettingProgress progress) progress.Changed -= OnProgress;
                 try { return await session.ReleaseAsync(token); }
                 finally
                 {

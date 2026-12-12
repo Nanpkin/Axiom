@@ -16,6 +16,8 @@ WinUI（可退出） ── Named Pipes ── Service 角色
 
 托盘动作由 `TrayPlugin → TrayCapabilityProvider → WindowsTrayActions` 接入已有 Engine 命令链路；完整路径多选、只读系统身份记录、按需共享通知，一次性移除图标而非持续 Desired State。未公开记录格式和恢复限制见 [ADR 0010](docs/adr/0010-tray-icon-discovery.md)，不增加注入或轮询。
 
+可选双向 Desired State 以 RuleAction.Follow 为同一资源声明两个值。Engine 只在条件明确为 True 或 False 时选一个值参与原有仲裁和执行校验，Unknown 与失权时不选值。托盘显示恢复的 followCondition 模式使用这一契约，租约表示持续策略已接管，原生读回通过独立进度消息记录。Agent 先订阅再核对，合并托盘通知并监听进程和系统恢复，写入前重新核验并固定实例。释放只取消跟随，不恢复基线。旧模式不变。
+
 任务栏托盘管理是工具箱的直接交互入口：Host持有专属内部任务作为唯一配置，普通规则接口不展示或修改它；启动一次与持续模式共用Engine命令链路。持续模式仅在启用时订阅Agent的目标托盘变化，原生观察只报告经完整路径核对的活动身份，Host合并通知再执行；关闭释放订阅，不承诺恢复已移除图标。UI不直调Provider，不使用周期扫描；本轮状态与实测边界见当前交接。
 
 画面明亮面积由`ScreenContentPlugin → ScreenContentCapabilityProvider → WindowsScreenContentCapture`按需观察主屏，GPU保留旧面积计数并生成64×36四点平均的线性亮度网格，CPU只回读9220字节的量化网格/计数，复用有界空间做连通亮区与周围对比分析，启用时有桌面更新最多每秒四次；只发状态与估算比例，不保存/发送画面。多个需求共享DXGI采集，退出最后需求才释放。Agent管理旧检测时段及稳定期限，会话/电源/颜色模式变化经通知重建。HDR是否暂停由任务级`RunConditions`显式配置，Host独立共享HDR事件与最近时段deadline，暂停内层观察后仍可恢复；普通HDR检测也复用同一原生状态源，不轮询HDR。亮度恢复保护及HDR画面估计局限见 [ADR0011](docs/adr/0011-screen-content-brightness.md)。
