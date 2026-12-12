@@ -72,12 +72,13 @@ internal static class Program
         Console.WriteLine($"Axiom status host: {ServiceStatusProtocol.ServiceName}; pipe {ServiceStatusProtocol.PipeName(sid)}");
         Console.WriteLine(args.Length == 1 ? "Game HDR background preview is running." :
             "Press Enter to exit. No Windows service control operations are available.");
+        var lifecycle = new HostLifecycle(activity.Record, exit.Token);
         var server = new PipeServer(engine, coordinator, sid, exit.Token);
-        var serve = server.RunAsync();
+        var serve = lifecycle.ObserveListenerAsync("服务状态", server.RunAsync());
         var ruleServer = new RuleDraftPipeServer(engine, sid, exit.Token);
-        var serveRules = ruleServer.RunAsync();
+        var serveRules = lifecycle.ObserveListenerAsync("规则草稿", ruleServer.RunAsync());
         var gameServer = new GameHdrPipeServer(game, sid, exit);
-        var serveGame = gameServer.RunAsync();
+        var serveGame = lifecycle.ObserveListenerAsync("游戏 HDR", gameServer.RunAsync());
         var loginStartup = new LoginStartupRegistration(AxiomInstallLayout.ForComponent(AppContext.BaseDirectory).Launcher, Microsoft.Win32.Registry.CurrentUser);
         try { loginStartup.MigrateLegacy(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
@@ -91,7 +92,7 @@ internal static class Program
             ResourceScope.Session(sid, System.Diagnostics.Process.GetCurrentProcess().SessionId)), plugins], new AutomationRuntimeLifetime(game, plugins), sid, exit,
             loginStartup,
             new ShortcutCoordinator(shortcutStore, new ShortcutAgentClient(sid)), engine, utilities, usage);
-        var serveTasks = taskServer.RunAsync();
+        var serveTasks = lifecycle.ObserveListenerAsync("自动化任务", taskServer.RunAsync());
         utilities.StartStartupScan();
         try { await game.RefreshAgentAsync(exit.Token); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException)
@@ -102,11 +103,14 @@ internal static class Program
             catch (OperationCanceledException) when (exit.IsCancellationRequested) { }
         }
         else await Task.Run(Console.ReadLine).ConfigureAwait(false);
+        activity.Record(new(DateTimeOffset.UtcNow, "后台", "后台开始停止",
+            exit.IsCancellationRequested ? "收到停止请求，正在等待监听任务结束。" : "控制台输入已结束，正在停止监听。"));
         exit.Cancel();
         await serve.ConfigureAwait(false);
         await serveRules.ConfigureAwait(false);
         await serveGame.ConfigureAwait(false);
         await serveTasks.ConfigureAwait(false);
+        activity.Record(new(DateTimeOffset.UtcNow, "后台", "后台监听已停止", "正在释放观察资源和会话程序。"));
         await coordinator.ShutdownAsync().ConfigureAwait(false);
         try { await game.StopAgentAsync(); }
         catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException)
