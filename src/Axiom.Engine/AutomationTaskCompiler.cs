@@ -148,6 +148,18 @@ public sealed class AutomationTaskRouter
         var combinations = this.backends.SelectMany(x => x.Combinations).ToArray();
         if (combinations.Distinct().Count() != combinations.Length) throw new ArgumentException("任务组合重复注册。");
     }
+    // A stored task still belongs to its original backend when a capability is no longer registered.
+    public async Task<IAutomationTaskBackend?> FindOwnerAsync(string id, CancellationToken token)
+    {
+        IAutomationTaskBackend? owner = null;
+        foreach (var backend in backends)
+        {
+            if (!(await backend.ReadAsync(token)).Tasks.Any(task => task.Id == id)) continue;
+            if (owner is not null) throw new InvalidOperationException("任务标识在多个存储中重复，无法确认归属。");
+            owner = backend;
+        }
+        return owner;
+    }
     public IAutomationTaskBackend Resolve(AutomationTask task)
     {
         var leaves = TaskDetectionExpressions.ValidateTask(task);

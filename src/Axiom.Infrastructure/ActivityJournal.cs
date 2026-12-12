@@ -10,7 +10,7 @@ public sealed class ActivityJournal : IActivityHistory, IAsyncDisposable
     private abstract record Work;
     private sealed record DetailWork(long Id, CancellationToken Token, TaskCompletionSource<ActivityRecord?> Done) : Work;
     private sealed record AppendWork(ActivityEvent Entry) : Work;
-    private sealed record ReadWork(long? BeforeId, int PageSize, CancellationToken Token, TaskCompletionSource<ActivityPage> Done) : Work;
+    private sealed record ReadWork(long? BeforeId, int PageSize, CancellationToken Token, TaskCompletionSource<ActivityPage> Done, string? RuleId, bool IncludeResults) : Work;
     private sealed record ClearWork(DateTimeOffset BeforeUtc, CancellationToken Token, TaskCompletionSource<ActivityCleanupResult> Done) : Work;
     private readonly Channel<Work> queue = Channel.CreateBounded<Work>(new BoundedChannelOptions(512)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait, AllowSynchronousContinuations = false });
@@ -26,15 +26,17 @@ public sealed class ActivityJournal : IActivityHistory, IAsyncDisposable
         static string Limit(string value, int length) => value.Length <= length ? value : value[..(length - 1)] + "…";
         var detail = entry.Detail.Trim();
         if (detail.Length > MaximumDetailLength) detail = detail[..(MaximumDetailLength - 32)] + "\n（详情超过记录上限，后续未保存）";
-        entry = entry with { Category = Limit(entry.Category, 40), Title = Limit(entry.Title, 120),
+        var rules = entry.Rules is { Length: > 0 and <= AutomationTaskLimits.MaximumTasks } origins
+            ? origins.Where(r => r.Version > 0 && Guid.TryParseExact(r.Id, "D", out _)).DistinctBy(r => r.Id).ToArray() : null;
+        entry = entry with { Rules = rules, Category = Limit(entry.Category, 40), Title = Limit(entry.Title, 120),
             Detail = detail, Subject = entry.Subject is null ? null : Limit(entry.Subject, 120) };
         if (!queue.Writer.TryWrite(new AppendWork(entry))) Interlocked.Increment(ref missed);
     }
 
-    public async Task<ActivityPage> ReadAsync(long? beforeId, int pageSize, CancellationToken token)
+    public async Task<ActivityPage> ReadAsync(long? beforeId, int pageSize, CancellationToken token, string? ruleId = null, bool includeResults = false)
     {
         var done = new TaskCompletionSource<ActivityPage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await queue.Writer.WriteAsync(new ReadWork(beforeId, pageSize, token, done), token);
+        await queue.Writer.WriteAsync(new ReadWork(beforeId, pageSize, token, done, ruleId, includeResults), token);
         return await done.Task.WaitAsync(token);
     }
 
@@ -82,7 +84,7 @@ public sealed class ActivityJournal : IActivityHistory, IAsyncDisposable
                         break;
                     case ReadWork read:
                         read.Token.ThrowIfCancellationRequested();
-                        var page = store?.Read(read.BeforeId, read.PageSize) ?? new ActivityPage([], null);
+                        var page = store?.Read(read.BeforeId, read.PageSize, read.RuleId, read.IncludeResults) ?? new ActivityPage([], null);
                         var missing = Interlocked.Read(ref missed);
                         read.Done.SetResult(page with { Error = store is null ? "活动记录存储不可用：" + writeError : missing == 0 ? null :
                             $"本次后台运行中有 {missing} 条活动未能保存。" + (writeError is null ? "记录较多，请稍后刷新。" : "存储错误：" + writeError) });

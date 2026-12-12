@@ -1,7 +1,10 @@
 using System.Collections.Immutable;
+using Axiom.Contracts;
 using Axiom.Domain;
 
 namespace Axiom.WinUI;
+
+internal enum SaveCheck { Confirmed, NotFound, Conflict }
 
 internal sealed class TaskEditorState
 {
@@ -17,6 +20,48 @@ internal sealed class TaskEditorState
     public long TreeVersion { get; private set; }
     public bool Composite => DetectionExpression is not null;
     private AutomationTask? original;
+    public AutomationTask? UnconfirmedSave { get; private set; }
+    public bool RequiresCopy => original is not null && Action is not null &&
+        (original.Action.CapabilityId == "display.hdr") != (Action.CapabilityId == "display.hdr");
+
+    public AutomationTask PreparePausedCopy()
+    {
+        if (!RequiresCopy) throw new InvalidOperationException("当前任务无需另存。");
+        var copy = Build() with { Id = Guid.NewGuid().ToString("D"), Version = 0, Paused = true };
+        LoadDraft(copy);
+        return copy;
+    }
+
+    public void MarkUnconfirmed(AutomationTask submitted)
+    {
+        if (submitted.Id != Id || submitted.Version != Version) throw new InvalidOperationException("任务已更改。");
+        UnconfirmedSave = submitted;
+    }
+
+    public SaveCheck CheckSave(AutomationTask? stored)
+    {
+        var sent = UnconfirmedSave ?? throw new InvalidOperationException("没有等待核对的保存请求。");
+        if (stored is null ? sent.Version == 0 : stored.Id == sent.Id && stored.Version == sent.Version)
+        {
+            UnconfirmedSave = null;
+            return SaveCheck.NotFound;
+        }
+        // Fixed tool IDs survive deletion, so recreation can advance a prior revision.
+        var recreatedTool = sent.Version == 0 && sent is
+            { Id: HostsCapabilities.TaskId, Action.CapabilityId: HostsCapabilities.Update } or
+            { Id: MinecraftTool.TaskId, Action.CapabilityId: MinecraftTool.Apply };
+        if (stored is null || stored.Id != sent.Id || stored.Version <= 0 ||
+            (!recreatedTool && stored.Version != sent.Version + 1) || stored.SchemaVersion != sent.SchemaVersion ||
+            stored.Title != sent.Title || stored.Paused != sent.Paused || stored.TimeWindow != sent.TimeWindow ||
+            stored.RunConditions != sent.RunConditions || !Same(stored.Detection, sent.Detection) ||
+            !Same(stored.Action, sent.Action) || !SameTree(stored.DetectionExpression, sent.DetectionExpression))
+            return SaveCheck.Conflict;
+        // Adopt only the confirmed revision. Keep edits made after the request was sent.
+        UnconfirmedSave = null;
+        original = stored;
+        Version = stored.Version;
+        return SaveCheck.Confirmed;
+    }
     public bool Complete
     {
         get
@@ -40,6 +85,7 @@ internal sealed class TaskEditorState
             .ToImmutableDictionary(x => x.Id, x => x.DefaultValue ?? "false"));
     public void Load(AutomationTask? task)
     {
+        UnconfirmedSave = null;
         original = task; Id = task?.Id ?? Guid.NewGuid().ToString("D"); Version = task?.Version ?? 0;
         TimeWindow = task?.TimeWindow;
         RunConditions = task?.RunConditions;

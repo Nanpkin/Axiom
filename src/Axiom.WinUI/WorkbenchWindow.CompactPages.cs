@@ -7,12 +7,11 @@ namespace Axiom.WinUI;
 public sealed partial class WorkbenchWindow
 {
     // Local navigation within Toolbox/Settings; refresh keeps the current detail open.
-    private string? detailPage;
 
     private void OpenDetail(string name)
     {
         if (busy) return;
-        detailPage = name; pageScrollToTop = true; notice.IsOpen = false; Render();
+        route.OpenDetail(name); pageScrollToTop = true; notice.IsOpen = false; Render();
     }
 
     private void DetailHeader(string name)
@@ -22,7 +21,7 @@ public sealed partial class WorkbenchWindow
         pageSubtitle.Text = wiki ? "设置 / 游戏模式" : page == Page.Toolbox ? "工具箱" : "设置";
         content.MaxWidth = 780;
         var back = Action(wiki ? "← 游戏模式" : page == Page.Toolbox ? "← 工具箱" : "← 设置");
-        back.Click += (_, _) => { detailPage = wiki ? "游戏模式" : null; pageScrollToTop = true; Render(); };
+        back.Click += (_, _) => { route.OpenDetail(wiki ? "游戏模式" : null); pageScrollToTop = true; notice.IsOpen = false; Render(); };
         var actions = Row(8); actions.Children.Add(back); if (!wiki) actions.Children.Add(RefreshButton());
         pageTools.Children.Add(actions);
     }
@@ -95,6 +94,7 @@ public sealed partial class WorkbenchWindow
                 case "游戏模式 Wiki": BuildGameModeWiki(); break;
                 case "快捷键": BuildShortcutSettings(); break;
                 case "登录启动": BuildStartupSettings(); break;
+                case "配置备份与恢复": BuildConfigurationBackup(); break;
                 case "停止与退出": BuildStopSettings(); break;
             }
             return;
@@ -105,6 +105,7 @@ public sealed partial class WorkbenchWindow
         AddSettingsEntry("游戏模式", "\uE7FC", "手动与按程序自动开启");
         AddSettingsEntry("快捷键", "\uE765", "管理全局按键组合");
         AddSettingsEntry("登录启动", "\uE7E8", "登录 Windows 后在后台运行");
+        AddSettingsEntry("配置备份与恢复", "\uE74E", "手动导出到本机，恢复前预览差异");
         AddSettingsEntry("停止与退出", "\uE711", "停止所有任务并退出后台");
         pageTools.Children.Add(RefreshButton());
     }

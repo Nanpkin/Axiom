@@ -230,6 +230,13 @@ public sealed class TaskRunConditionsTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8)); var token = deadline.Token;
         var time = new ManualTimeProvider();
         var at = TimeZoneInfo.ConvertTimeToUtc(new DateTime(2026, 10, 18, 8, 0, 0, DateTimeKind.Unspecified), TimeZoneInfo.Local);
+        // State publication precedes scheduling. A clock event can also replace an existing timer.
+        async Task AssertNextDelayAsync(TimeSpan expected)
+        {
+            TimeSpan[] scheduled;
+            while ((scheduled = time.ScheduledDelays()).Length == 0) await Task.Delay(1, token);
+            Assert.Equal(expected, Assert.Single(scheduled));
+        }
         time.JumpUtc(new DateTimeOffset(at) - time.GetUtcNow());
         try
         {
@@ -248,12 +255,9 @@ public sealed class TaskRunConditionsTests
             await ProviderProtocol.WriteAsync(provider, new(1, "snapshot", request.RequestId, Samples: [new(request.Resources![0], StateQuality.Known, "axiom.event-count", 1, Number: 0)]), token);
             await using var states = runtime.WatchRunStatesAsync(token).GetAsyncEnumerator(token);
             Assert.True(await states.MoveNextAsync()); Assert.True(Assert.Single(states.Current).AutomaticallyPaused);
-            Assert.Single(time.Timers, t => t.At.HasValue);
-            Assert.Equal(TimeSpan.FromHours(1), time.Timers.Single(t => t.At.HasValue).LastDue);
+            await AssertNextDelayAsync(TimeSpan.FromHours(1));
             time.Advance(TimeSpan.FromHours(1)); Assert.True(await states.MoveNextAsync()); Assert.False(Assert.Single(states.Current).AutomaticallyPaused);
-            while (!time.Timers.Any(t => t.At.HasValue)) await Task.Delay(1, token);
-            Assert.Single(time.Timers, t => t.At.HasValue);
-            Assert.Equal(TimeSpan.FromHours(8), time.Timers.Single(t => t.At.HasValue).LastDue);
+            await AssertNextDelayAsync(TimeSpan.FromHours(8));
             // A wall-clock/resume notification must recalculate immediately,
             // even though the previously scheduled monotonic deadline has not fired.
             time.JumpUtc(TimeSpan.FromHours(9));

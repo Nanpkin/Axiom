@@ -87,18 +87,22 @@ public sealed class AxiomStartupTests
     public async Task StartupExecutesEveryTimeFirstOnlyOnceAcrossRuntimeRestartAndPausedNever()
     {
         var directory = NewDirectory(); var path = Path.Combine(directory, "tasks.db");
+        AutomationTask once;
         try
         {
             using (var store = new SqliteAutomationTaskStore(path))
             {
                 await store.SaveAsync(TaskRule("every", @"C:\Apps\every.exe"), default);
-                await store.SaveAsync(TaskRule("firstBoot", @"C:\Apps\once.exe"), default);
+                once = await store.SaveAsync(TaskRule("firstBoot", @"C:\Apps\once.exe"), default);
                 await store.SaveAsync(TaskRule("every", @"C:\Apps\paused.exe", true), default);
             }
             foreach (var (boot, expected) in new[] { (42u, 2), (42u, 1), (43u, 2) })
             {
                 var sid = "test-" + Guid.NewGuid().ToString("N"); await using var provider = new ProviderFixture(sid);
                 using var activity = new AutomationFixture(); using var store = new SqliteAutomationTaskStore(path);
+                using var history = new SqliteActivityStore(Path.Combine(directory, sid + ".db"));
+                await using var journal = new ActivityJournal(history);
+                activity.Engine.ConfigureActivityHistory(journal, "owner");
                 await using var runtime = new PluginTaskRuntime([new ProgramPlugin(), new AxiomStartupPlugin()], store, sid, activity.Engine, () => boot);
                 await runtime.InitializeAsync();
                 var request = await provider.Observations.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
@@ -106,6 +110,12 @@ public sealed class AxiomStartupTests
                 var calls = new List<string>(); for (var i = 0; i < expected; i++) calls.Add((await provider.NextCommand()).Invocation!.Parameters["executable"]);
                 Assert.Contains(@"C:\Apps\every.exe", calls); Assert.DoesNotContain(@"C:\Apps\paused.exe", calls);
                 if (expected == 2) Assert.Contains(@"C:\Apps\once.exe", calls);
+                await WaitUntil(async () => (await journal.ReadAsync(null, 64, default, once.Id)).Records.Any(r =>
+                    r.Event.Title == (expected == 2 ? "自动化动作已完成" : "首次启动已跳过")));
+                var page = await journal.ReadAsync(null, 64, default, once.Id);
+                if (expected == 1) Assert.DoesNotContain(page.Records, r => r.Event.Title == "自动化动作已完成");
+                var origins = (await journal.ReadDetailAsync(page.Records[0].Id, default))!.Event.Rules!;
+                Assert.Equal(new ActivityRule(once.Id, once.Version), Assert.Single(origins));
                 await runtime.EnsureSafeToStopAsync(default); Assert.Equal(expected, provider.Calls);
             }
         }

@@ -37,6 +37,7 @@ public sealed partial class WorkbenchWindow
             settings.Visibility = toggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
             editor.TimeWindow = toggle.IsOn ? new((int)start.Time.TotalMinutes, (int)end.Time.TotalMinutes,
                 days.Where(d => d.Box.IsChecked == true).Aggregate(0, (mask, d) => mask | (1 << d.Day))) : null;
+            UpdateBehaviorSummary();
         }
         settings.Visibility = toggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         toggle.Toggled += (_, _) => SaveDraft();

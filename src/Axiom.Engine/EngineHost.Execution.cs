@@ -61,7 +61,14 @@ public sealed partial class EngineHost
     private readonly Dictionary<ResourceKey, ExecutionState> executionStates = [];
     private readonly LinkedList<Work> pendingWork = new();
     private readonly Dictionary<ResourceKey, LinkedListNode<Work>> pendingByKey = [];
-    private readonly HashSet<Guid> acceptedCommands = [];
+    // Caller-supplied IDs must never become replayable during this host's lifetime.
+    // Fresh rule/gesture IDs only need a bounded guard against accidental reuse.
+    private const int ExplicitCommandCapacity = 65_536;
+    private const int RecentCommandCapacity = 4096;
+    private readonly HashSet<Guid> explicitCommands = [];
+    private readonly HashSet<Guid> recentCommands = [];
+    private readonly Queue<Guid> recentCommandOrder = [];
+    private bool DuplicateCommand(Guid id) => explicitCommands.Contains(id) || recentCommands.Contains(id);
     private TaskCompletionSource workSignal = NewSignal();
     private TaskCompletionSource idleSignal = CompletedSignal();
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -222,20 +229,26 @@ public sealed partial class EngineHost
             RequiredResources: ExpandResources(decision.Winners.SelectMany(id => rules[id].Definition.Condition.Dependencies).Append(key)).ToImmutableArray(), Priority: winner.Priority,
             Origins: [.. decision.Winners.Select(id => new CommandOrigin(id, rules[id].Definition.Version, rules[id].EventStamp,
                 rules[id].Definition.Condition.Kind == ConditionKind.Event ? rules[id].Definition.Condition.Key : null))]);
-        if (!Enqueue(work)) return;
+        if (!Enqueue(work, explicitId: false)) return;
         if (work.Action.Kind == RuleActionKind.Command)
             foreach (var id in work.Winners) rules[id].LastTriggered = clock.MonotonicNow;
     }
-    private bool Enqueue(Work work)
+    private bool Enqueue(Work work, bool explicitId)
     {
         if (!ObservationInputsReady(work.RequiredResources.IsDefault ? [work.Key] : work.RequiredResources)) return false;
-        if (work.Action.Kind == RuleActionKind.Command && (acceptedCommands.Contains(work.Id) || acceptedCommands.Count >= 65_536))
-        { SetExecutionStatus(work.Key, DecisionStatus.Blocked, "DuplicateCommandId or command receipt capacity exceeded"); return false; }
+        if (work.Action.Kind == RuleActionKind.Command && DuplicateCommand(work.Id))
+        { SetExecutionStatus(work.Key, DecisionStatus.Blocked, "DuplicateCommandId"); return false; }
         if (pendingWork.Count >= executionLimits.QueueCapacity)
         { SetExecutionStatus(work.Key, DecisionStatus.Blocked, "QueueCapacityExceeded; request not accepted"); return false; }
         RemovePending(work.Key);
         pendingByKey[work.Key] = pendingWork.AddLast(work);
-        if (work.Action.Kind == RuleActionKind.Command) acceptedCommands.Add(work.Id);
+        if (explicitId) explicitCommands.Add(work.Id);
+        else if (work.Action.Kind == RuleActionKind.Command)
+        {
+            if (recentCommandOrder.Count == RecentCommandCapacity) recentCommands.Remove(recentCommandOrder.Dequeue());
+            recentCommandOrder.Enqueue(work.Id);
+            recentCommands.Add(work.Id);
+        }
         if (work.Deadline is { } until)
             SetDeadline(("queued", work.Key), clock.MonotonicNow + (until - clock.UtcNow), () =>
             {
@@ -328,7 +341,7 @@ public sealed partial class EngineHost
                     ? await Executor.ExecuteCommandAsync(new(work.Id, work.Key, work.Action.Value, work.Principal,
                         flight.UtcDeadline, work.Action.IsIdempotent, work.Origins), flight.Cancellation.Token).ConfigureAwait(false)
                     : await Executor.ApplyDesiredAsync(new(work.Key, work.Action.Value, work.Manual ? work.Principal : string.Join("+", work.Winners),
-                        work.Priority, work.Generation, "while current generation remains authorized"), flight.Cancellation.Token).ConfigureAwait(false);
+                        work.Priority, work.Generation, "while current generation remains authorized") { Origins = work.Origins }, flight.Cancellation.Token).ConfigureAwait(false);
                 if (work.Action.Kind == RuleActionKind.Command && outcome.CorrelationId != work.Id)
                     outcome = new(OutcomeStatus.Unknown, "Mismatched command correlation", work.Id);
                 if (outcome.Status is OutcomeStatus.Accepted or OutcomeStatus.Pending)
@@ -460,13 +473,26 @@ public sealed partial class EngineHost
     {
         lock (gate) return flights[key].FirstReceipt.Task.WaitAsync(cancellationToken);
     }
-    public Outcome SubmitManualCommand(Command command)
+    public Outcome SubmitManualCommand(Command command) => SubmitManualCommand(command, explicitId: true);
+
+    // Bind the gesture's receipt before a worker can execute it. Run caller code outside the engine lock.
+    public Outcome SubmitNewManualCommand(Func<Guid, Command> create)
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        var id = Guid.NewGuid();
+        var command = create(id);
+        if (command?.CommandId != id) throw new ArgumentException("Expected the generated command ID.", nameof(create));
+        return SubmitManualCommand(command, explicitId: false);
+    }
+    private Outcome SubmitManualCommand(Command command, bool explicitId)
     {
         ArgumentNullException.ThrowIfNull(command);
         lock (gate)
         {
             RequireAutomation();
-            if (acceptedCommands.Contains(command.CommandId)) return new(OutcomeStatus.Rejected, "DuplicateCommandId", command.CommandId);
+            if (DuplicateCommand(command.CommandId)) return new(OutcomeStatus.Rejected, "DuplicateCommandId", command.CommandId);
+            if (explicitId && explicitCommands.Count >= ExplicitCommandCapacity)
+                return new(OutcomeStatus.Rejected, "Command receipt capacity exceeded", command.CommandId);
             if (executionSession is not { Active: true } || command.Deadline <= clock.UtcNow ||
                 !capabilities.TryGetValue(command.Key.CapabilityId, out var binding) || !binding.Descriptor.Available || binding.Descriptor.Scope != command.Key.Scope.Kind ||
                 !binding.Descriptor.Command || !binding.Accepts(command.Arguments) ||
@@ -477,7 +503,7 @@ public sealed partial class EngineHost
             var action = RuleAction.Command(command.Key, command.Arguments, command.IsIdempotent);
             var work = new Work(command.Key, decisions[command.Key].Generation, action, command.Principal, command.CommandId, binding.Descriptor, [], true, command.Deadline,
                 RequiredResources: ExpandResources([command.Key]).ToImmutableArray());
-            return Enqueue(work) ? new(OutcomeStatus.Accepted, "Queued under manual override", command.CommandId) : new(OutcomeStatus.Rejected, "Capacity exceeded", command.CommandId);
+            return Enqueue(work, explicitId) ? new(OutcomeStatus.Accepted, "Queued under manual override", command.CommandId) : new(OutcomeStatus.Rejected, "Capacity exceeded", command.CommandId);
         }
     }
 }

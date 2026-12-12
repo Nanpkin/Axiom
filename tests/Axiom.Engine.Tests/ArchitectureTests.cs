@@ -73,6 +73,18 @@ public sealed class ArchitectureTests
     }
 
     [Fact]
+    public void CoreTestsUsePortableProviderAssemblyWithoutRecompilingProviderSources()
+    {
+        var project = XDocument.Load(Path.Combine(SmokeTests.FindRoot(), "tests", "Axiom.Engine.Tests", "Axiom.Engine.Tests.csproj"));
+        Assert.DoesNotContain(project.Descendants("Compile"), item =>
+            ((string?)item.Attribute("Include"))?.Replace('\\', '/').Contains("/Axiom.Providers.Windows/") == true);
+        var assembly = typeof(Axiom.Providers.Windows.ScreenBrightRegions).Assembly;
+        Assert.Equal("Axiom.Providers.Windows", assembly.GetName().Name);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), reference => reference.Name is "Microsoft.Windows.SDK.NET" or "WinRT.Runtime");
+        Assert.Null(assembly.GetType("Axiom.Providers.Windows.WindowsBluetoothDevices"));
+    }
+
+    [Fact]
     public void CompiledCoreContainsNoPlatformDependencyPInvokeOrHiddenClock()
     {
         var violations = new[] { typeof(ResourceKey).Assembly, typeof(EngineHost).Assembly }

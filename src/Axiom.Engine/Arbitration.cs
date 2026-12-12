@@ -23,5 +23,8 @@ public static class RuleArbitrator
 }
 
 public sealed record RuleEvaluationView(string RuleId, long Version, long InputRevision, TruthValue Value, string Reason, long EvaluationCount);
+public sealed record RuleExecutionView(long Version, TruthValue Value, string EvaluationReason, ConditionKind Condition,
+    RuleActionKind Action, bool HasTarget, bool Winner, DecisionStatus ResourceStatus, string ResourceReason,
+    DecisionStatus? OwnWork, string? AutomaticPause);
 public sealed record ResourceDecision(ResourceKey Key, long Generation, long InputRevision, DecisionStatus Status,
     RuleAction? Action, ImmutableArray<string> Winners, string Reason, Outcome? LastOutcome = null);

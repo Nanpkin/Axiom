@@ -10,7 +10,7 @@ namespace Axiom.ServiceHost;
 
 internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend> backends,
     IAutomationRuntimeLifetime lifetime, string sid, CancellationTokenSource exit, LoginStartupRegistration startup, ShortcutCoordinator shortcuts,
-    EngineHost engine, WorkbenchUtilities utilities, UsageObservationController usage)
+    EngineHost engine, WorkbenchUtilities utilities, UsageObservationController usage, ConfigurationSession configuration)
 {
     private const int MaximumClients = LocalPipeFactory.AutomationMaximumClients;
     private readonly AutomationTaskRouter router = new(backends);
@@ -47,7 +47,6 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
     }
     private async Task HandleAsync(NamedPipeServerStream pipe)
     {
-        using (pipe)
         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(exit.Token))
         {
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
@@ -62,6 +61,13 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                 GameHdrPipePeer.RequireSameSession(pipe, request.Type == "restore-shortcuts" ? "Axiom.SessionAgent.exe" : null);
                 AutomationProtocol.ValidateRequest(request, DateTimeOffset.UtcNow);
                 authorized = true;
+                if (request.Type is "export-configuration" or "preview-configuration")
+                {
+                    GameHdrPipePeer.RequireSameSession(pipe, "Axiom.WinUI.exe");
+                    await configuration.HandleAsync(pipe, request, backends.OfType<PluginTaskRuntime>().Single(),
+                        lifetime, exit, deadline);
+                    return;
+                }
                 if (request.Type == "watch-run-states")
                 {
                     var runtime = backends.OfType<PluginTaskRuntime>().Single();
@@ -149,9 +155,19 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                     await AutomationProtocol.WriteAsync(pipe, new(1, "activity-detail", request.RequestId, ActivityDetail: record), deadline.Token);
                     return;
                 }
-                if (request.Type == "read-activity")
+                if (request.Type is "read-activity" or "read-rule-activity" or "read-rule-diagnostics")
                 {
-                    var activity = await engine.ReadActivityAsync(actualSid!, request.ActivityBeforeId, request.ActivityPageSize ?? SqliteActivityStore.DefaultPageSize, deadline.Token);
+                    var diagnostics = request.Type == "read-rule-diagnostics";
+                    var activity = await engine.ReadActivityAsync(actualSid!, request.ActivityBeforeId, request.ActivityPageSize ?? SqliteActivityStore.DefaultPageSize, deadline.Token, request.Id, diagnostics);
+                    if (diagnostics)
+                    {
+                        RuleStatus? current = null;
+                        foreach (var source in backends.OfType<IRuleStatusSource>())
+                            if (await source.ReadRuleStatusAsync(request.Id!, deadline.Token) is { } status)
+                                current = current is null ? status : throw new InvalidOperationException("规则标识重复，无法确认状态。");
+                        activity = activity with { CurrentRule = current ??
+                            new(null, DateTimeOffset.UtcNow, "当前任务库中未找到这条规则", "仅显示已保留的历史活动。") };
+                    }
                     await AutomationProtocol.WriteAsync(pipe, new(1, "activity", request.RequestId, Activity: activity), deadline.Token);
                     return;
                 }
@@ -185,16 +201,15 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                 if (request.Type == "save")
                 {
                     var backend = router.Resolve(request.Task!);
-                    var existing = (await ReadAsync(deadline.Token)).Tasks.SingleOrDefault(x => x.Id == request.Task!.Id);
-                    if (existing is not null && !ReferenceEquals(router.Resolve(existing), backend))
+                    var existing = await router.FindOwnerAsync(request.Task!.Id, deadline.Token);
+                    if (existing is not null && !ReferenceEquals(existing, backend))
                         throw new InvalidOperationException("更换执行适配器需要新建任务，原任务不会被覆盖。");
                     saved = await backend.SaveAsync(request.Task!, deadline.Token);
                 }
                 if (request.Type == "delete")
                 {
-                    var snapshot = await ReadAsync(deadline.Token);
-                    var task = snapshot.Tasks.SingleOrDefault(x => x.Id == request.Id) ?? throw new InvalidOperationException("任务已不存在。");
-                    await router.Resolve(task).DeleteAsync(task.Id, request.ExpectedVersion!.Value, deadline.Token);
+                    var owner = await router.FindOwnerAsync(request.Id!, deadline.Token) ?? throw new InvalidOperationException("任务已不存在。");
+                    await owner.DeleteAsync(request.Id!, request.ExpectedVersion!.Value, deadline.Token);
                 }
                 if (request.Type == "shutdown")
                 {
@@ -203,7 +218,7 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                     exit.Cancel(); return;
                 }
                 var type = request.Type == "save" ? "saved" : request.Type == "delete" ? "deleted" : "snapshot";
-                await AutomationProtocol.WriteAsync(pipe, new(1, type, request.RequestId, Task: saved, Snapshot: await ReadAsync(deadline.Token)), deadline.Token);
+                await AutomationProtocol.WriteSnapshotAsync(pipe, new(1, type, request.RequestId, Task: saved, Snapshot: await ReadAsync(deadline.Token)), deadline.Token);
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
@@ -214,6 +229,7 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                 try { await AutomationProtocol.WriteAsync(pipe, new(1, "error", request?.RequestId ?? "rejected", Error: error.Message), errorTimeout.Token); }
                 catch (Exception writeError) when (writeError is IOException or OperationCanceledException) { }
             }
+            finally { if (!configuration.Owns(pipe)) pipe.Dispose(); }
         }
     }
 }

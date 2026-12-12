@@ -19,10 +19,15 @@ public sealed partial class WorkbenchWindow
     private readonly Button usageStop = Action("结束使用观察");
     private readonly TextBlock usageIndicator = Text("", 12, Amber);
 
-    private async Task<AutomationMessage> UsageAsync(UsageRequest request)
+    private static async Task<AutomationMessage> RequestUsageAsync(UsageRequest request)
     {
         var response = await WorkbenchClient.RequestAsync(new(1, "usage", Guid.NewGuid().ToString("N"), Usage: request));
         if (response.Type != "usage" || response.UsageSnapshot is null) throw new InvalidOperationException(response.Error ?? "观察状态未确认。");
+        return response;
+    }
+    private async Task<AutomationMessage> UsageAsync(UsageRequest request)
+    {
+        var response = await RequestUsageAsync(request);
         usageSnapshot = response.UsageSnapshot; UpdateUsageIndicator(); return response;
     }
     private void UpdateUsageIndicator()
@@ -111,9 +116,24 @@ public sealed partial class WorkbenchWindow
                 var accept = Action("确认意图并审阅规则…", true);
                 accept.Click += async (_, _) =>
                 {
+                    if (busy) return;
+                    var origin = route.CaptureUsageDraftOrigin(selected.Id);
+                    bool Current() => origin(usageSnapshot?.Selected?.Id, !closed && !hidden);
                     if (!await ConfirmAsync("这是你希望自动完成的重复操作吗？", suggestion.Limitation, "生成暂停的草稿")) return;
-                    try { var result = await UsageAsync(new("draft", SessionId: selected.Id, FeedbackId: suggestion.Id)); page = Page.Rules; SelectDraft(result.Task!); }
-                    catch (Exception error) { ShowNotice(error.Message); }
+                    if (busy || !Current()) return;
+                    SetBusy(true);
+                    try
+                    {
+                        var result = await RequestUsageAsync(new("draft", SessionId: selected.Id, FeedbackId: suggestion.Id));
+                        if (!Current()) return;
+                        if (result.UsageSnapshot?.Selected?.Id != selected.Id || result.Task is not { Version: 0, Paused: true } draft)
+                            throw new InvalidOperationException("未收到本次观察的暂停草稿，请刷新后重试。");
+                        usageSnapshot = result.UsageSnapshot;
+                        UpdateUsageIndicator();
+                        SelectDraft(draft);
+                    }
+                    catch (Exception error) { if (Current()) ShowNotice(error.Message); }
+                    finally { SetBusy(false); }
                 };
                 card.Children.Add(accept);
             }
@@ -259,6 +279,7 @@ public sealed partial class WorkbenchWindow
     }
     private async Task ImportUsageAsync(string id)
     {
+        var origin = route.CaptureUsageDraftOrigin(id);
         var input = new TextBox { AcceptsReturn = true, Height = Math.Clamp(shell.ActualHeight - 300, 140, 320), MaxLength = 65536, PlaceholderText = "粘贴结构化 JSON 建议" };
         var size = Text("", 12, Muted); var error = Text("", 12, Amber); var body = Column(8);
         body.Children.Add(size); body.Children.Add(input); body.Children.Add(error);
@@ -285,7 +306,7 @@ public sealed partial class WorkbenchWindow
             if (response.Task is { } draft)
             {
                 if (!await ConfirmAsync("审阅候选规则", response.ExportText + "\n将进入规则编辑器，默认暂停；必须保存并启用才可能执行。", "打开编辑器")) return;
-                page = Page.Rules; SelectDraft(draft);
+                if (!busy && origin(usageSnapshot?.Selected?.Id, !closed && !hidden)) SelectDraft(draft);
             }
             else if (response.ExportText?.StartsWith("extension：", StringComparison.Ordinal) == true)
             {
@@ -300,7 +321,7 @@ public sealed partial class WorkbenchWindow
     }
     private void SelectDraft(Axiom.Domain.AutomationTask draft)
     {
-        editor.LoadDraft(draft); editing = true; notice.IsOpen = false; Render();
+        editor.LoadDraft(draft); EnterEditor(Page.Rules);
     }
     private async Task CreateUsageExtensionAsync(string id, UsageSuggestion? suggestion = null)
     {

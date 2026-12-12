@@ -14,8 +14,9 @@ public sealed partial class WorkbenchWindow
 
     private TaskRunStatus? RunState(AutomationTask task) => runStatesFailed || status is null || status.RunStates.IsDefault
         ? null : status.RunStates.FirstOrDefault(state => state.TaskId == task.Id);
-    private string TaskStateLabel(AutomationTask task) => task.Paused ? "手动暂停" : task.RunConditions is null ? "已启用" :
-        RunState(task) is not { } state ? "状态未确认" : state.AutomaticallyPaused ? "自动暂停" : "已启用";
+    private string TaskStateLabel(AutomationTask task) => task.Paused ? "手动暂停" :
+        RunState(task) is { AutomaticallyPaused: true } ? "自动暂停" :
+        task.RunConditions is not null && RunState(task) is null ? "状态未确认" : "已启用";
 
     private UIElement BuildRunConditionsEditor()
     {
@@ -65,6 +66,7 @@ public sealed partial class WorkbenchWindow
             var selectedWindow = toggle.IsOn ? new WeeklyTimeWindow((int)start.Time.TotalMinutes, (int)end.Time.TotalMinutes,
                 days.Where(day => day.Box.IsChecked == true).Aggregate(0, (mask, day) => mask | (1 << day.Day))) : null;
             editor.RunConditions = mode == "any" && selectedWindow is null ? null : new(mode, selectedWindow);
+            UpdateBehaviorSummary();
         }
         hdr.SelectionChanged += (_, _) => SaveDraft(); toggle.Toggled += (_, _) => SaveDraft();
         start.TimeChanged += (_, _) => SaveDraft(); end.TimeChanged += (_, _) => SaveDraft();

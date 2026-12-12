@@ -12,7 +12,6 @@ namespace Axiom.WinUI;
 
 public sealed partial class WorkbenchWindow : Window
 {
-    private enum Page { Rules, Groups, Toolbox, Usage, Activity, Settings }
     private static SolidColorBrush Color(byte r, byte g, byte b) => new(Windows.UI.Color.FromArgb(255, r, g, b));
     private static readonly SolidColorBrush Canvas = Color(246, 247, 249);
     private static readonly SolidColorBrush Surface = Color(255, 255, 255);
@@ -55,9 +54,13 @@ public sealed partial class WorkbenchWindow : Window
     private string? startupError;
     private ShortcutSnapshot? shortcuts;
     private string? shortcutError;
-    private Page page = Page.Rules;
+    private readonly WorkbenchNavigation route = new();
+    private Page page => route.Screen;
+    private bool editing => route.EditingRule;
+    private bool groupEditing => route.EditingGroup;
+    private string? detailPage => route.Detail;
     private readonly TaskEditorState editor = new();
-    private bool editing, loaded, busy, closed, reachable, closingConfirmed, confirmingClose, renderQueued;
+    private bool loaded, busy, closed, reachable, closingConfirmed, confirmingClose, renderQueued;
     private bool hidden;
     private DateTimeOffset? readAt;
 
@@ -78,7 +81,15 @@ public sealed partial class WorkbenchWindow : Window
             args.Cancel = true;
             if (confirmingClose) return;
             confirmingClose = true;
-            try { if (await (GameModeDirty ? ConfirmAsync("放弃未保存的更改并关闭？", "游戏模式及其他尚未保存的输入将丢失，已保存的配置不变。", "放弃并关闭") : ConfirmDiscardAsync())) { editing = false; groupEditing = false; gameModeDraft = gameMode?.Settings; page = Page.Rules; Render(); HideWorkbench(); } }
+            try
+            {
+                if (!await (GameModeDirty ? ConfirmAsync("放弃未保存的更改并关闭？", "游戏模式及其他尚未保存的输入将丢失，已保存的配置不变。", "放弃并关闭") : ConfirmDiscardAsync())) return;
+                gameModeDraft = gameMode?.Settings;
+                route.Open(Page.Rules);
+                notice.IsOpen = false;
+                Render();
+                HideWorkbench();
+            }
             finally { confirmingClose = false; }
         };
         Activated += async (_, args) => {
@@ -107,7 +118,7 @@ public sealed partial class WorkbenchWindow : Window
         AppWindow.Hide();
     }
 
-    private bool Dirty => editing && editor.Dirty || groupEditing && GroupDirty;
+    private bool Dirty => editing && (editor.Dirty || editor.UnconfirmedSave is not null) || groupEditing && GroupDirty;
     private static TextBlock Text(string value, int size = 14, SolidColorBrush? brush = null, bool bold = false) =>
         new() { Text = value, FontSize = size, Foreground = brush ?? Ink, FontWeight = new Windows.UI.Text.FontWeight { Weight = (ushort)(bold ? 600 : 400) }, TextWrapping = TextWrapping.Wrap };
     private static StackPanel Column(int spacing = 10) => new() { Spacing = spacing };
@@ -322,8 +333,9 @@ public sealed partial class WorkbenchWindow : Window
         AutomationProperties.SetName(button, label);
         button.Click += async (_, _) =>
         {
-            if (busy || !await ConfirmDiscardAsync()) return;
-            editing = false; groupEditing = false; detailPage = null; selectedActivity = null; activityDetail = null; page = target; pageScrollToTop = true; notice.IsOpen = false; Render(); await RefreshAsync();
+            if (busy || !await route.TryLeaveAsync(target, Dirty, ConfirmDiscardAsync)) return;
+            if (target == Page.Activity) ResetActivityFilter();
+            selectedActivity = null; activityDetail = null; pageScrollToTop = true; notice.IsOpen = false; Render(); await RefreshAsync();
         };
         navigation[target] = button; panel.Children.Add(button);
     }
@@ -369,8 +381,9 @@ public sealed partial class WorkbenchWindow : Window
         pageTools = Column(10);
         footer = Row(10); footer.HorizontalAlignment = HorizontalAlignment.Right;
         footer.IsHitTestVisible = !busy;
-        footer.Visibility = editing && page == Page.Rules || groupEditing && page == Page.Groups ? Visibility.Visible : Visibility.Collapsed;
-        content.MaxWidth = editing && page == Page.Rules ? 780 : double.PositiveInfinity;
+        footer.Visibility = route.InEditor ? Visibility.Visible : Visibility.Collapsed;
+        content.MaxWidth = editing ? 780 : double.PositiveInfinity;
+        behaviorSummary = null;
         switch (page) { case Page.Rules: if (editing) BuildEditor(); else BuildRules(); break; case Page.Groups: BuildGroups(); break;
             case Page.Toolbox: BuildToolbox(); break; case Page.Usage: BuildUsage(); break; case Page.Activity: BuildActivity(); break; default: BuildSettings(); break; }
         contentHost.Content = content;
@@ -413,7 +426,17 @@ public sealed partial class WorkbenchWindow : Window
     private void SelectRule(AutomationTask? rule)
     {
         editor.Load(rule);
-        editing = true; pageScrollToTop = true; notice.IsOpen = false; Render();
+        EnterEditor(Page.Rules);
+    }
+    private void EnterEditor(Page screen)
+    {
+        route.BeginEditor(screen);
+        pageScrollToTop = true; notice.IsOpen = false; Render();
+    }
+    private async Task CancelEditorAsync()
+    {
+        if (busy || !await route.TryLeaveAsync(null, Dirty, ConfirmDiscardAsync)) return;
+        pageScrollToTop = true; notice.IsOpen = false; Render();
     }
     private async Task RefreshAsync()
     {
@@ -456,46 +479,11 @@ public sealed partial class WorkbenchWindow : Window
         catch (Exception) { reachable = false; Render(); ShowNotice("暂时无法连接后台。请重新打开 Axiom，再点击刷新。下面保留的是上次读取的内容。"); }
         finally { SetBusy(false); }
     }
-    private async Task SaveAsync()
-    {
-        if (busy || closed) return;
-        if (string.IsNullOrWhiteSpace(editor.Title) || !EditorCanSave)
-        { ShowNotice("请填写名称，并补齐有效检测条件和兼容动作。"); return; }
-        await MutateAsync(new(1, "save", Guid.NewGuid().ToString("N"), Task: editor.Build()), "saved", "任务已保存。", true);
-    }
-    private async Task ToggleRuleAsync(AutomationTask rule)
-    {
-        if (busy || closed) return;
-        var warning = ActionWarning(rule.Action);
-        if (!rule.Paused && !string.IsNullOrWhiteSpace(warning) &&
-            !await ConfirmAsync("暂停这个任务？", warning, "暂停")) return;
-        await MutateAsync(new(1, "save", Guid.NewGuid().ToString("N"), Task: rule with { Paused = !rule.Paused }), "saved", rule.Paused ? "已启用，等待检测条件。" : "已暂停。设置已保留。", false);
-    }
-    private async Task DeleteAsync()
-    {
-        if (busy || closed || editor.Version == 0) return;
-        if (!await ConfirmAsync("删除这个任务？", "删除后停止检测。" + (editor.Action is null ? "" : ActionWarning(editor.Action)), "删除")) return;
-        await MutateAsync(new(1, "delete", Guid.NewGuid().ToString("N"), Id: editor.Id, ExpectedVersion: editor.Version), "deleted", "任务已删除。", true);
-    }
-    private async Task MutateAsync(AutomationMessage request, string expected, string message, bool leaveEditor)
-    {
-        SetBusy(true);
-        try
-        {
-            var response = await WorkbenchClient.RequestAsync(request);
-            if (response.Type != expected || response.Snapshot is null)
-            { ShowNotice(WorkbenchPresentation.SaveError(response.Error)); return; }
-            StopRunStatesWatch();
-            status = response.Snapshot; reachable = true; readAt = DateTimeOffset.Now;
-            if (leaveEditor) editing = false;
-            Render(); ShowNotice(message, true);
-        }
-        catch (Exception) { reachable = false; Render(); ShowNotice("暂未收到保存结果，输入已保留。请刷新并核对已保存的内容，避免重复操作。"); }
-        finally { SetBusy(false); }
-    }
     private async Task StopBackendAsync()
     {
-        if (busy || closed || !await ConfirmAsync("停止后台并退出？", "所有任务将停止检测，直到下次手动打开或登录自动启动。请先让正在执行的任务正常结束。", "停止并退出")) return;
+        var message = "所有任务将停止检测，直到下次手动打开或登录自动启动。请先让正在执行的任务正常结束。";
+        if (GameModeDirty) message += "\n\n游戏模式还有未保存的更改。继续退出将放弃这些更改。";
+        if (busy || closed || !await ConfirmAsync("停止后台并退出？", message, "停止并退出")) return;
         SetBusy(true);
         try
         {

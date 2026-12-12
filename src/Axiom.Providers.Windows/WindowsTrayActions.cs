@@ -36,18 +36,28 @@ public static partial class WindowsTrayActions
                 lock (gate)
                 {
                     var registrations = ReadRegistrations();
-                    foreach (var path in previous.Keys.ToArray())
+                    var targets = new List<(string Path, List<Process> Matches)>(previous.Count);
+                    try
                     {
-                        token.ThrowIfCancellationRequested();
-                        var matches = WindowsProgramControl.Matching(path);
-                        try
+                        foreach (var path in previous.Keys)
                         {
-                            var active = matches.Count == 0 ? [] : FindActive(path, registrations, matches, token).ToHashSet();
+                            token.ThrowIfCancellationRequested();
+                            targets.Add((path, WindowsProgramControl.Matching(path)));
+                        }
+                        // Keep matched process handles pinned through this one observation only.
+                        // The snapshot supplies candidates, never authorization for a write.
+                        var windows = TrayWindowBatch.Collect(targets.Select(t => t.Matches.Select(p => p.Id)),
+                            EnumerateWindows, token);
+                        for (var index = 0; index < targets.Count; index++)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var (path, matches) = targets[index];
+                            var active = matches.Count == 0 ? [] : FindActive(path, registrations, matches, token, windows[index]).ToHashSet();
                             appeared |= active.Except(previous[path]).Any();
                             previous[path] = active;
                         }
-                        finally { foreach (var process in matches) process.Dispose(); }
                     }
+                    finally { foreach (var target in targets) foreach (var process in target.Matches) process.Dispose(); }
                 }
                 return appeared;
             }
@@ -444,14 +454,16 @@ public static partial class WindowsTrayActions
         { return new(false, $"托盘{phase}未确认；图标可能已改变，本次不自动重试或处理后来出现的图标。"); }
         finally { confirmation.Cancel(); }
     }
-    private static (nint Window,uint Id,Guid Guid)[] FindActive(string path, Registration[] registrations, List<Process> matches, CancellationToken token) =>
-        [.. FindRegistered(path, registrations, matches, token, includeHidden: false).Where(i => i.Visibility == IconVisibility.Visible).Select(i => i.Identity)];
+    private static (nint Window,uint Id,Guid Guid)[] FindActive(string path, Registration[] registrations, List<Process> matches,
+        CancellationToken token, HashSet<nint>? observedWindows = null) =>
+        [.. FindRegistered(path, registrations, matches, token, includeHidden: false, observedWindows).Where(i => i.Visibility == IconVisibility.Visible).Select(i => i.Identity)];
 
-    private static RegisteredIcon[] FindRegistered(string path, Registration[] registrations, List<Process> matches, CancellationToken token, bool includeHidden = true)
+    private static RegisteredIcon[] FindRegistered(string path, Registration[] registrations, List<Process> matches, CancellationToken token,
+        bool includeHidden = true, HashSet<nint>? observedWindows = null)
     {
         var selected = registrations.Where(r => r.Path.Equals(path,StringComparison.OrdinalIgnoreCase)).ToArray();
         if (selected.Length > 64) throw new InvalidOperationException("目标托盘记录过多，未修改图标。");
-        var windows = FindOwnedWindows(matches, token);
+        var windows = observedWindows ?? FindOwnedWindows(matches, token);
         var candidates = new HashSet<(nint Window,uint Id,Guid Guid)>();
         foreach (var record in selected)
         {
@@ -493,18 +505,22 @@ public static partial class WindowsTrayActions
     private static HashSet<nint> FindOwnedWindows(List<Process> matches, CancellationToken token)
     {
         var ids = matches.Select(p => p.Id).ToHashSet(); var windows = new HashSet<nint>();
+        EnumerateWindows((pid, window) => { if (ids.Contains(pid)) windows.Add(window); }, token);
+        TrayWindowBatch.Validate(windows);
+        return windows;
+    }
+    private static void EnumerateWindows(Action<int, nint> collectWindow, CancellationToken token)
+    {
         bool Collect(nint window,nint state)
         {
             GetWindowThreadProcessId(window,out var pid);
-            if (ids.Contains((int)pid)) windows.Add(window);
+            collectWindow((int)pid, window);
             return true;
         }
         EnumWindows((window,state) => { Collect(window,state); EnumChildWindows(window,Collect,0); return true; },0);
         nint message = 0; var count = 0;
         while ((message = FindWindowEx(-3,message,null,null)) != 0)
         { token.ThrowIfCancellationRequested(); if (++count > 4096) throw new InvalidOperationException("消息窗口数量超过识别范围，未修改图标。"); Collect(message,0); EnumChildWindows(message,Collect,0); }
-        if (windows.Count > 256) throw new InvalidOperationException("目标窗口数量超过识别范围，未修改图标。");
-        return windows;
     }
     private delegate bool EnumCallback(nint window,nint state);
     [StructLayout(LayoutKind.Sequential)] private struct IconIdentifier { public uint Size; public nint Window; public uint Id; public Guid Guid; }

@@ -6,6 +6,123 @@ namespace Axiom.Engine.Tests;
 
 public sealed class GameHdrPersistenceTests
 {
+    [Fact]
+    public void HdrEditConfirmationOnlyAppliesToEnabledSavedHdrRules()
+    {
+        var task = GameHdrTasks.FromLegacy(new(Guid.NewGuid().ToString("D"), 1, "Game", "game.exe", "display", true, false));
+        Assert.True(WinUI.WorkbenchPresentation.ConfirmHdrEdit(task));
+        Assert.False(WinUI.WorkbenchPresentation.ConfirmHdrEdit(null));
+        Assert.False(WinUI.WorkbenchPresentation.ConfirmHdrEdit(task with { Version = 0 }));
+        Assert.False(WinUI.WorkbenchPresentation.ConfirmHdrEdit(task with { Paused = true }));
+        Assert.False(WinUI.WorkbenchPresentation.ConfirmHdrEdit(task with { Action = task.Action with { CapabilityId = "other" } }));
+        Assert.Contains("保留当前 HDR", new HdrTaskAction().Descriptor.EditWarning);
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData("create")]
+    [InlineData("edit")]
+    [InlineData("pause")]
+    [InlineData("delete")]
+    [InlineData("other-display")]
+    [InlineData("shared-display")]
+    [InlineData("already-running")]
+    [InlineData("exit-in-snapshot")]
+    [InlineData("manual-change")]
+    [InlineData("edit-owner")]
+    [InlineData("pause-owner")]
+    [InlineData("delete-owner")]
+    public async Task ReconfiguringRulesOnlyReleasesTheAffectedRound(string change)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"axiom-hdr-reconfigure-{Guid.NewGuid():N}.db");
+        var target = HdrDisplayTargets.Named("Synthetic HDR");
+        var display = new GameHdrDisplayDto("Synthetic HDR", target, true, false, false, null);
+        var generation = "";
+        var writes = new List<(bool? Expected, bool? Target)>();
+        Task<GameHdrMessage> Request(GameHdrMessage request, CancellationToken token)
+        {
+            if (request.Type == "watch") generation = request.RequestId;
+            if (request.Type == "apply")
+            {
+                writes.Add((request.ExpectedEnabled, request.Enabled));
+                display = display with { Enabled = request.Enabled, Active = request.Enabled };
+            }
+            return Task.FromResult(new GameHdrMessage(1, request.Type switch
+            {
+                "watch" => "watching", "apply" => "applied", _ => request.Type
+            }, request.RequestId, Displays: [display]));
+        }
+        try
+        {
+            using var store = new SqliteGameHdrStore(path);
+            var game = await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "Game", "game.exe", target, true, false));
+            var other = new GameHdrRuleDto(Guid.NewGuid().ToString("D"), 0, "Other", "other.exe",
+                change == "other-display" ? HdrDisplayTargets.Named("Other") : target, true, false);
+            if (change is not ("create" or "already-running")) other = await store.SaveAsync(other);
+            var clock = new FakeClock();
+            var scheduler = new FakeScheduler(clock);
+            var bridge = new ReceiptBridge();
+            using var engine = new EngineHost(clock, scheduler, bridge); engine.Start();
+            using var runtime = new Axiom.ServiceHost.GameHdrRuntime(engine, store, "synthetic-owner", Request);
+            bridge.Runtime = runtime;
+            Task Snapshot() => runtime.ProcessEventAsync(new(1, "event", "snapshot", Generation: generation,
+                Reason: "snapshot-complete", Displays: [display]), default);
+            Task Process(string name, bool running, string? watch = null) => runtime.ProcessEventAsync(new(1, "event", "process",
+                Generation: watch ?? generation, ProcessName: name, ProcessId: name == "game.exe" ? 42 : 43,
+                StartedAtUtc: DateTimeOffset.UnixEpoch, Running: running, Displays: [display]), default);
+            try
+            {
+                await runtime.InitializeAsync(); await runtime.RefreshAgentAsync(default); await Snapshot();
+                await Process("game.exe", true); await engine.WaitForIdleAsync();
+                Assert.Equal((false, true), Assert.Single(writes));
+                scheduler.Advance(TimeSpan.FromSeconds(2));
+                if (change.EndsWith("-owner", StringComparison.Ordinal))
+                {
+                    if (change == "delete-owner") await runtime.DeleteAsync(game.Id, game.Version, default);
+                    else await runtime.SaveAsync(game with { Title = "Edited", Paused = change == "pause-owner" }, default);
+                    await Process("game.exe", true); await Snapshot(); await Process("game.exe", false);
+                    await engine.WaitForIdleAsync();
+                    Assert.True(display.Enabled); Assert.Single(writes);
+                    await runtime.EnsureSafeToStopAsync(default);
+                    return;
+                }
+                if (change == "shared-display") await Process("other.exe", true);
+                var oldWatch = generation;
+                if (change is "delete" or "shared-display") await runtime.DeleteAsync(other.Id, other.Version, default);
+                else await runtime.SaveAsync(other with
+                {
+                    Title = "Updated", Paused = change == "pause", HdrEnabled = change != "already-running",
+                    ProcessName = change == "edit" ? "replacement.exe" : other.ProcessName
+                }, default);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.EnsureSafeToStopAsync(default));
+                if (change == "manual-change") display = display with { Enabled = false, Active = false };
+                if (oldWatch != generation)
+                {
+                    if (change != "exit-in-snapshot") await Process("game.exe", true);
+                    await Process("game.exe", false, oldWatch);
+                    if (change == "already-running") await Process("other.exe", true);
+                    await Snapshot();
+                }
+                else if (change == "exit-in-snapshot") await Process("game.exe", false);
+                await engine.WaitForIdleAsync();
+                if (change == "already-running")
+                    Assert.Contains("等待下一次启动", (await runtime.ReadRuleStatusAsync(other.Id, default))!.Execution);
+                if (change == "manual-change")
+                    Assert.Contains("不自动恢复", (await runtime.ReadRuleStatusAsync(game.Id, default))!.Execution);
+                if (change != "exit-in-snapshot")
+                {
+                    Assert.Single(writes);
+                    await Process("game.exe", false); await engine.WaitForIdleAsync();
+                }
+                if (change == "manual-change") Assert.Single(writes);
+                else Assert.Equal(new (bool?, bool?)[] { (false, true), (true, false) }, writes);
+                Assert.False(display.Enabled);
+                await runtime.EnsureSafeToStopAsync(default);
+            }
+            finally { using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2)); await engine.StopAndWaitAsync(stop.Token); }
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
     [Fact(Timeout = 10000)]
     public async Task RealEngineRestoresAfterExitDuringApplyUsingOnePostReceiptObservation()
     {
@@ -32,15 +149,18 @@ public sealed class GameHdrPersistenceTests
                 }
                 else restored.TrySetResult();
             }
-            return new(1, request.Type == "apply" ? "applied" : request.Type, request.RequestId, Displays: [display]);
+            return new(1, request.Type switch { "watch" => "watching", "apply" => "applied", _ => request.Type }, request.RequestId, Displays: [display]);
         }
         try
         {
             using var store = new SqliteGameHdrStore(path);
-            await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "synthetic", "synthetic.exe", target, true, false));
+            var saved = await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "synthetic", "synthetic.exe", target, true, false));
             var clock = new RuntimeClock(TimeProvider.System);
             using var scheduler = new DeadlineScheduler(clock);
             using var engine = new EngineHost(clock, scheduler, bridge); engine.Start();
+            using var history = new SqliteActivityStore(path + ".activity");
+            await using var journal = new ActivityJournal(history);
+            engine.ConfigureActivityHistory(journal, "synthetic-owner");
             using var owner = runtime = new(engine, store, "synthetic-owner", Request); bridge.Runtime = runtime;
             try
             {
@@ -53,11 +173,18 @@ public sealed class GameHdrPersistenceTests
                 Assert.True(canceledAfterWrite); Assert.Equal(2, applies); Assert.False(display.Enabled);
                 Assert.Equal(2, reads); // Initial discovery plus one fresh post-receipt read.
                 Assert.Equal("已恢复", (await runtime.StatusAsync(default)).State);
+                var page = await journal.ReadAsync(null, 64, default, saved.Id, includeResults: true);
+                Assert.Equal("已恢复", page.LatestRelease!.Title);
+                Assert.Equal(saved.Version, page.LatestRelease.Version);
+                Assert.Contains(page.Records, r => r.Event.Title == "已切换");
+                var restore = Assert.Single(page.Records, r => r.Event.Title == "已恢复");
+                var source = Assert.Single((await journal.ReadDetailAsync(restore.Id, default))!.Event.Rules!);
+                Assert.Equal(saved.Id, source.Id); Assert.Equal(saved.Version, source.Version);
                 await runtime.EnsureSafeToStopAsync(default);
             }
             finally { using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2)); await engine.StopAndWaitAsync(stop.Token); }
         }
-        finally { if (File.Exists(path)) File.Delete(path); }
+        finally { File.Delete(path); File.Delete(path + ".activity"); }
     }
 
     private sealed class ReceiptBridge : Axiom.Engine.ICapabilityExecutor, Axiom.Engine.IDesiredReceiptObserver
@@ -88,7 +215,7 @@ public sealed class GameHdrPersistenceTests
                         return Task.FromResult(new GameHdrMessage(1, "applied", request.RequestId, Error: "stale expected state", Displays: [display]));
                     display = display with { Enabled = request.Enabled, Active = request.Enabled };
                 }
-                return Task.FromResult(new GameHdrMessage(1, request.Type == "apply" ? "applied" : request.Type, request.RequestId, Displays: [display]));
+                return Task.FromResult(new GameHdrMessage(1, request.Type switch { "watch" => "watching", "apply" => "applied", _ => request.Type }, request.RequestId, Displays: [display]));
             }
             try
             {
@@ -148,7 +275,7 @@ public sealed class GameHdrPersistenceTests
                         if (mode == "disconnect") await runtime!.AgentDisconnectedAsync("connection");
                     }
                 }
-                return new(1, request.Type == "apply" ? "applied" : request.Type, request.RequestId, Displays: [display]);
+                return new(1, request.Type switch { "watch" => "watching", "apply" => "applied", _ => request.Type }, request.RequestId, Displays: [display]);
             }
             try
             {
@@ -197,7 +324,7 @@ public sealed class GameHdrPersistenceTests
                 if (failRead) throw new IOException("synthetic unavailable");
             }
             if (request.Type == "apply") { applies++; display = display with { Enabled = request.Enabled, Active = request.Enabled }; }
-            return Task.FromResult(new GameHdrMessage(1, request.Type == "apply" ? "applied" : request.Type, request.RequestId, Displays: [display]));
+            return Task.FromResult(new GameHdrMessage(1, request.Type switch { "watch" => "watching", "apply" => "applied", _ => request.Type }, request.RequestId, Displays: [display]));
         }
         try
         {

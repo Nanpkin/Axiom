@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using Axiom.Contracts;
 using Axiom.Domain;
 using Axiom.Engine;
@@ -17,12 +16,17 @@ public sealed record UsageImport(int Version, string SessionId, string Kind, str
 
 public static class UsageAnalysis
 {
-    private static readonly JsonSerializerOptions Json = new() { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, WriteIndented = true, MaxDepth = 16, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All) };
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        TypeInfoResolver = AutomationJson.CreateResolver(),
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, WriteIndented = true, MaxDepth = 16,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All)
+    };
     private static readonly JsonSerializerOptions CompactJson = new(Json) { WriteIndented = false };
     private static readonly JsonSerializerOptions CompactCatalogJson = CreateCompactCatalogJson();
     private static JsonSerializerOptions CreateCompactCatalogJson()
     {
-        var resolver = new DefaultJsonTypeInfoResolver();
+        var resolver = AutomationJson.CreateResolver();
         resolver.Modifiers.Add(type =>
         {
             if (type.Type == typeof(TaskCapability))

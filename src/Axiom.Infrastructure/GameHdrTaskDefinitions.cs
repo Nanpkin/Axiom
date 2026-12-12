@@ -45,7 +45,7 @@ public sealed class HdrTaskAction : ITaskActionCompiler
         [new("display", "显示器", TaskFieldKind.Resource, true, "选择支持 HDR 的显示器。", null, 1024, []),
          new("enabled", "开启 HDR", TaskFieldKind.Boolean, true, "关闭此开关表示目标为关闭 HDR。", "true", 5, [])],
         "正常结束后恢复开始前的设置；相反目标同时生效时暂停切换。",
-        "执行期间修改、暂停或删除此任务，会保留当前 HDR，本次结束不再自动恢复。", SupportsRunConditions: false);
+        "如果此任务正在控制 HDR，修改、暂停或删除它会让出本轮控制。若没有其他任务继续控制这台显示器，将保留当前 HDR 状态，本次游戏退出时不再自动恢复。", SupportsRunConditions: false);
     public RuleAction Compile(TaskInvocation configuration, ResourceScope scope)
     {
         AutomationTaskCompiler.ValidateInvocation(configuration, Descriptor);

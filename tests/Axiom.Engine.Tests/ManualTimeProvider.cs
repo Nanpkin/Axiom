@@ -6,6 +6,10 @@ internal sealed class ManualTimeProvider : TimeProvider
     private long ticks;
     private DateTimeOffset utc = DateTimeOffset.UnixEpoch;
     internal readonly List<ManualTimer> Timers = [];
+    internal TimeSpan[] ScheduledDelays()
+    {
+        lock (gate) return [.. Timers.Where(timer => timer.At.HasValue).Select(timer => timer.LastDue)];
+    }
     internal bool FailChange;
     internal Action<TimeSpan>? TimerCreated;
     internal int FailNextChanges;

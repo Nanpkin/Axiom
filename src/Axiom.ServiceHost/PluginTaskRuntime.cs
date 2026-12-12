@@ -11,7 +11,7 @@ namespace Axiom.ServiceHost;
 
 // Shared runtime for explicitly registered plugins: no per-capability storage or pipe branches.
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapabilityExecutor, ILeasedDesiredExecutor, IAuthorizationPolicy, ICommandIdSource, IAutomationRuntimeLifetime, IAsyncDisposable
+internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleStatusSource, ICapabilityExecutor, ILeasedDesiredExecutor, IAuthorizationPolicy, ICommandIdSource, IAutomationRuntimeLifetime, IAsyncDisposable
 {
     private readonly EngineHost engine;
     private readonly DeadlineScheduler scheduler;
@@ -28,7 +28,8 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
     private readonly HashSet<string> firedStartupTasks = [];
     private bool startupDispatched;
     private bool? firstBoot;
-    private AutomationTask[] tasks = [];
+    private readonly PluginTaskReader reader;
+    private AutomationTask[] tasks => reader.Active;
     private CancellationTokenSource? watchCancel;
     private Task? watcher;
     private ResourceKey[] watching = [];
@@ -39,8 +40,6 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         (firstBoot is not null || !tasks.Any(t => !t.Paused && t.Detection.CapabilityId == AxiomStartupPlugin.CapabilityId && t.Detection.Parameters["frequency"] == "firstBoot"));
     private volatile bool stopping;
     private readonly object statusGate = new();
-    private string state = "等待条件", reason = "程序任务等待下一次状态变化。";
-    private DateTimeOffset at = DateTimeOffset.MinValue;
     public ImmutableArray<TaskCombination> Combinations { get; }
     public bool SupportsCompositeDetection => true;
     public PluginTaskRuntime(IEnumerable<IAutomationPlugin> plugins, SqliteAutomationTaskStore database, string sid, EngineHost activity, Func<uint>? bootIdentity = null, TimeProvider? windowTime = null,
@@ -60,12 +59,14 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
             b.Descriptor.Command && (b.Descriptor.Parameters != TaskInvocationCommands.Schema || b.ParametersKind != ScalarKind.Text)))
             throw new ArgumentException("插件组合重复，或未采用当前会话命令/保持唤醒/可恢复设置租约contract。");
         clock = new RuntimeClock(TimeProvider.System); scheduler = new(clock); engine = new(clock, scheduler, this); engine.Start();
+        reader = new(engine, clock, [.. compiler.Catalog.Where(c => c.Id != TrayTool.Trigger)],
+            [.. Combinations.Where(c => c.DetectionId != TrayTool.Trigger)]);
         engine.ConfigureAutomation(this, this);
         foreach (var binding in bindings.Values) engine.RegisterCapability(binding);
     }
     public async Task InitializeAsync()
     {
-        tasks = await database.ListAsync();
+        reader.Initialize(await database.ListAsync());
         InitializeGameMode();
         RestoreBrightnessWheelOverride();
         foreach (var task in tasks.Where(t => !IsWheelToolTask(t)))
@@ -76,8 +77,13 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
                 if (FollowsTray(task)) CheckTrayOwnership(task);
                 SetTaskRule(task);
             }
-            catch (ArgumentException error) { Record("任务暂不可用", task.Title + "：" + error.Message, ActivityLevel.Warning); }
+            catch (ArgumentException error)
+            {
+                if (!IsTrayToolTask(task)) reader.Isolate(task);
+                Record("任务暂不可用", error.Message, ActivityLevel.Warning, task.Title, [new(task.Id, task.Version)]);
+            }
         }
+        reader.FinishInitialization();
         startupTasks = tasks.Where(t => !t.Paused && t.Detection.CapabilityId is AxiomStartupPlugin.CapabilityId or TrayTool.Trigger).ToImmutableDictionary(t => t.Id, t => t.Version);
         if (bindings.ContainsKey(AxiomStartupPlugin.CapabilityId))
         {
@@ -110,7 +116,8 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         lock (statusGate) subject = string.Join("、", command.Origins.Select(origin =>
             tasks.SingleOrDefault(t => t.Id == origin.RuleId && t.Version == origin.RuleVersion)?.Title).OfType<string>().Distinct());
         if (subject.Length == 0) subject = null;
-        void RecordCommand(string title, string detail, ActivityLevel level) => Record(title, detail, level, subject);
+        var origins = ActivityRules(command.Origins);
+        void RecordCommand(string title, string detail, ActivityLevel level) => Record(title, detail, level, subject, origins);
         try
         {
             if (stopping || !Authorize(command.Principal, command.Key, CapabilityOperation.ExecuteCommand).Allowed || command.Arguments.Text is null)
@@ -124,7 +131,11 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
             if (invocation.CapabilityId != command.Key.CapabilityId) throw new InvalidDataException("能力参数与命令不匹配。");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(command.Deadline - DateTimeOffset.UtcNow);
             if (!await BeginWindowAttemptsAsync(command, attempts, timeout.Token))
-                return new(OutcomeStatus.Rejected, "此时段已完成、结果未确认或尚不满足重试条件；没有再次执行动作。", command.CommandId);
+            {
+                const string skipped = "本次请求没有符合当前任务版本和执行条件的来源，动作未发出。";
+                RecordCommand("动作已跳过", skipped, ActivityLevel.Information);
+                return new(OutcomeStatus.Rejected, skipped, command.CommandId);
+            }
             ValidateWindowAttemptsBeforeSend(attempts, timeout.Token);
             if (invocation.CapabilityId == HostsCapabilities.Update)
             {
@@ -135,7 +146,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
                     sendStarted = true;
                 });
                 await CompleteWindowAttemptsAsync(attempts, hostsResult.Status);
-                Record(hostsResult.Status == OutcomeStatus.Succeeded ? "定时Hosts已完成" : "定时Hosts未完成", hostsResult.Reason,
+                RecordCommand(hostsResult.Status == OutcomeStatus.Succeeded ? "定时Hosts已完成" : "定时Hosts未完成", hostsResult.Reason,
                     hostsResult.Status == OutcomeStatus.Succeeded ? ActivityLevel.Success : ActivityLevel.Warning);
                 return hostsResult;
             }
@@ -167,7 +178,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
                 else await CompleteWindowAttemptsAsync(attempts, sendStarted ? OutcomeStatus.Unknown : OutcomeStatus.Rejected);
             }
             catch (Exception persistence) when (persistence is not (OutOfMemoryException or StackOverflowException))
-            { Record("时段执行记录未确认", persistence.Message + " 为避免重复操作，不会自动重发。", ActivityLevel.Warning); }
+            { RecordCommand("时段执行记录未确认", persistence.Message + " 为避免重复操作，不会自动重发。", ActivityLevel.Warning); }
             var message = sendStarted ? error is OperationCanceledException ? "动作已取消或通信超时；无法确认程序是否已执行，不会自动重试。" : error.Message
                 : error is OperationCanceledException ? "动作尚未发出，已取消；未消耗本时段的执行或重试次数。" : "动作尚未发出：" + error.Message + " 将按任务的失败重试设置处理。";
             RecordCommand("自动化动作未确认", message, ActivityLevel.Warning);
@@ -206,11 +217,11 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
             if (candidate > 128) throw new ArgumentException("启用的插件任务最多检测 128 个资源。");
             var saved = await database.SaveAsync(task, token);
             lock (statusGate)
-            { SetTaskRule(saved); tasks = tasks.Where(t => t.Id != saved.Id).Append(saved).ToArray(); PublishRunStates(); }
+            { SetTaskRule(saved); reader.Saved(saved); PublishRunStates(); }
             WakeRunConditions();
             await RefreshObservationAsync();
             await RefreshWindowTaskAsync(saved, token);
-            Record(saved.Paused ? "任务已暂停" : "任务已保存", saved.Title, ActivityLevel.Success);
+            Record(saved.Paused ? "任务已暂停" : "任务已保存", saved.Title, ActivityLevel.Success, saved.Title, [new(saved.Id, saved.Version)]);
             return saved;
         }
         finally { gate.Release(); }
@@ -221,10 +232,11 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         await gate.WaitAsync(token);
         try
         {
+            var deletedTitle = reader.Title(id);
             await database.DeleteAsync(id, expectedVersion, token);
-            lock (statusGate) { engine.RemoveRule(id); tasks = tasks.Where(t => t.Id != id).ToArray(); runPauses.Remove(id); PublishRunStates(); }
+            lock (statusGate) { engine.RemoveRule(id); reader.Deleted(id); PublishRunStates(); }
             WakeRunConditions();
-            await RefreshObservationAsync(); Record("任务已删除", "尚未执行的动作已取消。", ActivityLevel.Success);
+            await RefreshObservationAsync(); Record("任务已删除", "尚未执行的动作已取消。", ActivityLevel.Success, deletedTitle, [new(id, expectedVersion)]);
         }
         finally { gate.Release(); }
     }
@@ -233,19 +245,14 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         await gate.WaitAsync(token);
         try
         {
-            lock (statusGate) return new([.. tasks.Where(t => !IsTrayToolTask(t) && !IsWheelToolTask(t))], [.. compiler.Catalog.Where(c => c.Id != TrayTool.Trigger)], [.. Combinations.Where(c => c.DetectionId != TrayTool.Trigger)], DetectionAvailable, state, reason, at,
-                [.. engine.ReadSnapshot().States.Where(p => watching.Contains(p.Key) || p.Key == GameKey).Select(p => new TaskObservation(
-                    p.Key.CapabilityId == GameModeCapabilities.State ? "游戏模式" : p.Key.CapabilityId == HdrStateCapabilities.State ? "主屏HDR状态" : p.Key.CapabilityId == ScreenContentCapabilities.Bright ? "主屏画面分析" : p.Key.CapabilityId == SunshineCapabilities.State ? SunshineCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == KeepAwakeCapabilities.Hold ? p.Key.ResourceId == "display" ? "系统及屏幕保持唤醒" : "系统保持唤醒" : p.Key.CapabilityId == AxiomStartupPlugin.CapabilityId ? tasks.SingleOrDefault(t => t.Id == p.Key.ResourceId)?.Title ?? "Axiom 启动" : p.Key.CapabilityId == SystemEventCapabilities.Event ? SystemEventName(p.Key.ResourceId) : p.Key.CapabilityId == AudioCapabilities.Changed ? p.Key.ResourceId == "output" ? "默认播放设备变化" : "默认通信麦克风变化" : p.Key.CapabilityId == OnceTimeCapabilities.Due ? OnceTimeCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == FileArrivalCapabilities.Arrived ? FileArrivalCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == WindowOnceCapabilities.Due ? WindowOnceCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == WindowedIntervalCapabilities.Due ? WindowedIntervalCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == MonthlyTimeCapabilities.Due ? MonthlyTimeCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == DailyTimeCapabilities.Due ? DailyTimeCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == IntervalCapabilities.Elapsed ? "每隔 " + p.Key.ResourceId + " 分钟" : p.Key.ResourceId,
-                    p.Key.CapabilityId == ScreenContentCapabilities.Bright ? observationReasons.GetValueOrDefault(p.Key, "正在等待主屏画面检测。") : p.Value.Observation.Quality != StateQuality.Known ? observationReasons.GetValueOrDefault(p.Key, "状态未知") : p.Key.CapabilityId == WindowOnceCapabilities.Due ? observationReasons.GetValueOrDefault(p.Key, "等待选定时段，成功后本时段不再重复。") : p.Key.CapabilityId == OnceTimeCapabilities.Due ? observationReasons.GetValueOrDefault(p.Key, "等待指定日期和时刻") : p.Key.CapabilityId == HotkeyCapabilities.Pressed
-                        ? "等待快捷键" : p.Value.Observation.Value?.Number is not null ? "等待下一次事件" : p.Key.CapabilityId == AxiomStartupPlugin.CapabilityId
-                        ? p.Value.Observation.Value?.Boolean == true ? "已触发启动条件" : "等待下次启动"
-                        : p.Key.CapabilityId is GameModeCapabilities.State or HdrStateCapabilities.State ? p.Value.Observation.Value?.Boolean == true ? "已开启" : "已关闭" : p.Key.CapabilityId == KeepAwakeCapabilities.Hold ? p.Value.Observation.Value?.Boolean == true ? "Axiom 正持有唤醒请求" : "未持有唤醒请求" : p.Key.CapabilityId == SunshineCapabilities.State ? p.Value.Observation.Value?.Boolean == true ? "条件成立" : "条件不成立" : p.Key.CapabilityId == BluetoothDeviceCapabilities.Connected ? p.Value.Observation.Value?.Boolean == true ? "已连接" : "未连接" : p.Key.CapabilityId == WindowPresenceCapabilities.Visible ? p.Value.Observation.Value?.Boolean == true ? "窗口已显示" : "没有可见主窗口" : p.Key.CapabilityId == SessionLockStateCapabilities.State ? p.Value.Observation.Value?.Boolean == true ? "已锁定" : "未锁定" : p.Key.CapabilityId == ForegroundCapabilities.Active ? p.Value.Observation.Value?.Boolean == true ? "正在前台" : "不在前台" : p.Value.Observation.Value?.Boolean == true ? "正在运行" : "未运行")),
-                 .. tasks.Where(t => t.TimeWindow is not null).Select(t => new TaskObservation(t.Title + " · 时间限制",
-                    t.Paused ? "已暂停" : engine.GetRuleEvaluation(t.Id).Reason.StartsWith("OutsideTimeWindow", StringComparison.Ordinal)
-                        ? "上次触发已跳过：不在允许时段，进入时段不会补执行。"
-                        : t.TimeWindow!.Contains(clock.UtcNow, clock.LocalTimeZone) ? "读取时在允许时段；等待新的条件边沿。" : "读取时在时段外；新的触发将跳过。", t.Id))], CompositeDetectionVersion: 1, RunConditionsVersion: 1, RunStates: CurrentRunStates());
+            lock (statusGate) return reader.Snapshot(DetectionAvailable, watching, GameKey, observationReasons);
         }
         finally { gate.Release(); }
+    }
+    public Task<RuleStatus?> ReadRuleStatusAsync(string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (statusGate) return Task.FromResult(reader.Status(id));
     }
     private async Task RefreshObservationAsync(bool freshBaseline = false)
     {
@@ -361,14 +368,14 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
                                         if (task is null || task.Paused || !startupTasks.TryGetValue(task.Id, out var version) || version != task.Version) continue;
                                         if (task.Detection.Parameters["frequency"] == "firstBoot" && firstBoot != true)
                                         {
-                                            if (firstBoot == false) Record("首次启动已跳过", task.Title + "：本次开机已启动过 Axiom 后台，等待下次开机。", ActivityLevel.Information);
+                                            if (firstBoot == false) Record("首次启动已跳过", "本次开机已启动过 Axiom 后台，等待下次开机。", ActivityLevel.Information, task.Title, [new(task.Id, task.Version)]);
                                             continue;
                                         }
                                         BeginTrayRun(task);
                                         firedStartupTasks.Add(task.Id);
                                         engine.Update(startupSource!, input!.Sequence++, new(key, StateQuality.Known, StateValue.From(new("axiom.bool", 1), true), DateTimeOffset.UtcNow));
                                         CheckTrayDecision(task);
-                                        Record("启动条件已触发", task.Title + "：" + (task.Detection.Parameters["frequency"] == "firstBoot" ? "本次开机首次启动" : "Axiom 后台启动"), ActivityLevel.Information);
+                                        Record("启动条件已触发", task.Detection.Parameters["frequency"] == "firstBoot" ? "本次开机首次启动" : "Axiom 后台启动", ActivityLevel.Information, task.Title, [new(task.Id, task.Version)]);
                                     }
                                 }
                             }
@@ -410,7 +417,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
                         if (observations[0].Key.CapabilityId == HotkeyCapabilities.Pressed && observations[0].Quality == StateQuality.Known)
                             Record("快捷键已按下", (samples[0].Reason ?? observations[0].Key.ResourceId), ActivityLevel.Information);
                         if (observations[0].Key.CapabilityId == SystemEventCapabilities.Event && observations[0].Quality == StateQuality.Known)
-                            Record("系统通知已到达", SystemEventName(observations[0].Key.ResourceId), ActivityLevel.Information);
+                            Record("系统通知已到达", TaskObservationPresentation.SystemEventName(observations[0].Key.ResourceId), ActivityLevel.Information);
                     }
                 }
             }
@@ -437,7 +444,6 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
             try { await Task.Delay(TimeSpan.FromSeconds(5), token); } catch (OperationCanceledException) { break; }
         }
     }
-    private static string SystemEventName(string kind) => SystemEventCapabilities.Descriptor.Fields[0].Choices.FirstOrDefault(c => c.Value == kind)?.Label ?? "系统事件";
     private Observation StartupBaseline(ResourceKey key)
     {
         var task = tasks.Single(t => t.Id == key.ResourceId);
@@ -445,10 +451,18 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         return new(key, unknown ? StateQuality.Unknown : StateQuality.Known,
             unknown ? null : StateValue.From(new("axiom.bool", 1), firedStartupTasks.Contains(task.Id)), DateTimeOffset.UtcNow);
     }
-    private void Record(string title, string detail, ActivityLevel level, string? subject = null)
+    private static ActivityRule[]? ActivityRules(ImmutableArray<CommandOrigin> origins) =>
+        origins.IsDefaultOrEmpty ? null : [.. origins.Select(o => new ActivityRule(o.RuleId, o.RuleVersion))];
+    private void Record(string title, string detail, ActivityLevel level, string? subject = null, ActivityRule[]? rules = null)
     {
-        var now = DateTimeOffset.UtcNow; lock (statusGate) { state = title; reason = ActivityText.Summary(detail); at = now; }
-        activity.RecordActivity(new(now, "自动化任务", title, detail, level, subject));
+        var now = DateTimeOffset.UtcNow;
+        lock (statusGate)
+        {
+            reader.Record(title, detail, now);
+            if (subject is null && rules is { Length: > 0 })
+                subject = string.Join("、", tasks.Where(t => rules.Any(r => r.Id == t.Id && r.Version == t.Version)).Select(t => t.Title));
+        }
+        activity.RecordActivity(new(now, "自动化任务", title, detail, level, subject, rules));
     }
     public async Task EnsureSafeToStopAsync(CancellationToken token)
     {

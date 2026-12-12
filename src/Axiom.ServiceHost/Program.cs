@@ -17,12 +17,19 @@ internal static class Program
         var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException("No OS user SID.");
         using var single = new Mutex(true, @"Local\Axiom.GameHdr.Host." + sid, out var firstHost);
         if (!firstHost) throw new InvalidOperationException("Axiom host is already running in this session.");
+        var ruleDatabase = RuleDraftDataPath.Prepare(sid);
+        using var configuration = new ConfigurationSession(Path.GetDirectoryName(ruleDatabase)!);
+        await RunAsync(args, sid, ruleDatabase, configuration);
+        // Every listener, store, agent and runtime must have drained before replacing durable configuration.
+        await configuration.CompleteAsync();
+    }
+    private static async Task RunAsync(string[] args, string sid, string ruleDatabase, ConfigurationSession configuration)
+    {
         var clock = new RuntimeClock(TimeProvider.System);
         using var scheduler = new DeadlineScheduler(clock);
         var gameExecutor = new GameHdrExecutorBridge();
         using var engine = new EngineHost(clock, scheduler, gameExecutor);
         engine.Start();
-        var ruleDatabase = RuleDraftDataPath.Prepare(sid);
         if (File.Exists(ruleDatabase)) RuleDraftDataPath.ProtectFile(ruleDatabase, sid);
         using var drafts = new SqliteRuleDraftStore(ruleDatabase);
         RuleDraftDataPath.ProtectFile(ruleDatabase, sid);
@@ -72,12 +79,13 @@ internal static class Program
         Console.WriteLine($"Axiom status host: {ServiceStatusProtocol.ServiceName}; pipe {ServiceStatusProtocol.PipeName(sid)}");
         Console.WriteLine(args.Length == 1 ? "Game HDR background preview is running." :
             "Press Enter to exit. No Windows service control operations are available.");
+        var lifecycle = new HostLifecycle(activity.Record, exit.Token);
         var server = new PipeServer(engine, coordinator, sid, exit.Token);
-        var serve = server.RunAsync();
+        var serve = lifecycle.ObserveListenerAsync("服务状态", server.RunAsync());
         var ruleServer = new RuleDraftPipeServer(engine, sid, exit.Token);
-        var serveRules = ruleServer.RunAsync();
+        var serveRules = lifecycle.ObserveListenerAsync("规则草稿", ruleServer.RunAsync());
         var gameServer = new GameHdrPipeServer(game, sid, exit);
-        var serveGame = gameServer.RunAsync();
+        var serveGame = lifecycle.ObserveListenerAsync("游戏 HDR", gameServer.RunAsync());
         var loginStartup = new LoginStartupRegistration(AxiomInstallLayout.ForComponent(AppContext.BaseDirectory).Launcher, Microsoft.Win32.Registry.CurrentUser);
         try { loginStartup.MigrateLegacy(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
@@ -90,8 +98,8 @@ internal static class Program
         var taskServer = new AutomationPipeServer([new GameHdrTaskBackend(game, sid,
             ResourceScope.Session(sid, System.Diagnostics.Process.GetCurrentProcess().SessionId)), plugins], new AutomationRuntimeLifetime(game, plugins), sid, exit,
             loginStartup,
-            new ShortcutCoordinator(shortcutStore, new ShortcutAgentClient(sid)), engine, utilities, usage);
-        var serveTasks = taskServer.RunAsync();
+            new ShortcutCoordinator(shortcutStore, new ShortcutAgentClient(sid)), engine, utilities, usage, configuration);
+        var serveTasks = lifecycle.ObserveListenerAsync("自动化任务", taskServer.RunAsync());
         utilities.StartStartupScan();
         try { await game.RefreshAgentAsync(exit.Token); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException)
@@ -101,16 +109,22 @@ internal static class Program
             try { await Task.Delay(Timeout.Infinite, exit.Token); }
             catch (OperationCanceledException) when (exit.IsCancellationRequested) { }
         }
-        else await Task.Run(Console.ReadLine).ConfigureAwait(false);
+        else await Task.WhenAny(Task.Run(Console.ReadLine), Task.Delay(Timeout.Infinite, exit.Token)).ConfigureAwait(false);
+        activity.Record(new(DateTimeOffset.UtcNow, "后台", "后台开始停止",
+            exit.IsCancellationRequested ? "收到停止请求，正在等待监听任务结束。" : "控制台输入已结束，正在停止监听。"));
         exit.Cancel();
         await serve.ConfigureAwait(false);
         await serveRules.ConfigureAwait(false);
         await serveGame.ConfigureAwait(false);
         await serveTasks.ConfigureAwait(false);
+        activity.Record(new(DateTimeOffset.UtcNow, "后台", "后台监听已停止", "正在释放观察资源和会话程序。"));
         await coordinator.ShutdownAsync().ConfigureAwait(false);
         try { await game.StopAgentAsync(); }
         catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException)
-        { Console.Error.WriteLine("Agent stop not confirmed: " + error.Message); }
+        {
+            configuration.AgentStopUnconfirmed = true;
+            Console.Error.WriteLine("Agent stop not confirmed: " + error.Message);
+        }
         engine.Stop();
     }
 }

@@ -4,6 +4,14 @@
 
 只使用本地 Named Pipes 连接 UI ↔ Service、Session Agent ↔ Service。Service 是唯一规则/配置入口；UI 不直接调用 Agent 执行系统操作。协议不是远程 shell。
 
+## 工作台任务快照与活动
+
+[AutomationProtocol](../../src/Axiom.Contracts/AutomationProtocol.cs) 的普通帧限制为 256 KiB。仅 `read`、`save` 和 `delete` 的完整任务快照回复在超限时使用 `snapshot-stream`。小回复保持原单帧格式。大回复先声明总字节数，再按同一管道顺序发送 256 KiB 的数据帧，末帧为剩余长度。总上限为 `(MaximumTasks + 8) × MaximumFrame`，当前 34 MiB。接收方核对请求 ID、操作对应的回复类型、版本、总长与每帧长度，完整解码后才接受结果。断流、错帧或不完整快照不能确认保存，不自动重发写入。四个程序入口一起更新。覆盖见 [TaskSnapshotRecoveryTests](../../tests/Axiom.Engine.Tests/TaskSnapshotRecoveryTests.cs)。
+
+`read-rule-activity` 由 Host 按规则 ID 过滤，再按活动游标分页。详情仍用 `read-activity-detail` 按活动 ID 读取。历史记录仅在有确切来源时携带规则 ID 和当时版本，旧记录不会因标题相同而归入新规则。详见[工作台活动记录](../product/workbench-ui.md#活动记录详情契约)。
+
+[配置备份与恢复](../user/configuration-backup.md) 使用独立的配置传输流程，文件上限 40 MiB。预览与确认共用同一连接，确认期限五分钟，停止后台并完成离线事务后才能回复恢复成功。
+
 ## 身份与授权
 
 管道 ACL 只允许所需的服务身份和明确用户；拒绝远程客户端。Service 从 OS 提供的连接身份/token 验证用户与会话，不能信任 payload 自报 SID、SessionId 或 admin 标记。每次请求按操作、scope、Capability 和角色授权，不能只在握手时授权。Agent 注册绑定已验证的会话；用户不能通过 Agent 注册请求执行机器级任意操作。
@@ -20,7 +28,7 @@ Service account、ACL 精确 SDDL、安装与身份验证 API 属后续安全里
 
 ## 消息与流量语义
 
-消息封套含协议 major/minor、message type、request/correlation id、payload schema version、deadline、scope。length-prefixed framing 必须有最大帧大小；序列化格式和大小具体数值在 IPC 计划确定。未知 major 拒绝；minor 兼容行为有测试。拒绝未知操作、不合法字段、超限消息。
+消息封套含协议 major/minor、message type、request/correlation id、payload schema version、deadline、scope。每类通道按协议限制带长度前缀的帧。未知 major 拒绝；minor 兼容行为有测试。拒绝未知操作、不合法字段、超限消息。
 
 Request/Reply 负责配置与操作；Subscription/Delta 负责订阅；Snapshot + revision 负责首次同步和缺口恢复。认证后只发送授权 scope 的数据。UI 退出立即释放订阅，后台不保留 UI 计时器或渲染状态。
 

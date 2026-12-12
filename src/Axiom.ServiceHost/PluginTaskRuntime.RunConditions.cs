@@ -10,7 +10,6 @@ internal sealed partial class PluginTaskRuntime
 {
     private readonly CancellationTokenSource runLifetime = new();
     private readonly Channel<byte> runWake = Channel.CreateBounded<byte>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
-    private readonly Dictionary<string, string?> runPauses = [];
     private readonly Func<Action<bool?>, CancellationToken, Task>? observeRunHdr;
     private readonly HashSet<Channel<byte>> runStateSubscribers = [];
     private Task? runMonitor;
@@ -21,10 +20,9 @@ internal sealed partial class PluginTaskRuntime
     private void SetTaskRule(AutomationTask task)
     {
         var pause = AutomaticPauseReason(task);
-        engine.SetRule(compiler.Compile(task, sid, scope), pause); runPauses[task.Id] = pause;
+        engine.SetRule(compiler.Compile(task, sid, scope), pause); reader.SetPause(task.Id, pause);
     }
-    private ImmutableArray<TaskRunStatus> CurrentRunStates() => [.. tasks.Where(t => !IsTrayToolTask(t) && !IsWheelToolTask(t))
-        .Select(t => new TaskRunStatus(t.Id, !t.Paused && runPauses.GetValueOrDefault(t.Id) is not null, t.Paused ? null : runPauses.GetValueOrDefault(t.Id)))];
+    private ImmutableArray<TaskRunStatus> CurrentRunStates() => reader.RunStates();
     private void WakeRunConditions() => runWake.Writer.TryWrite(1);
     private void PublishRunStates()
     { foreach (var subscriber in runStateSubscribers) subscriber.Writer.TryWrite(1); }
@@ -90,9 +88,9 @@ internal sealed partial class PluginTaskRuntime
                         foreach (var task in tasks.Where(t => !IsTrayToolTask(t) && !IsWheelToolTask(t) && IsSupportedTask(t)))
                         {
                             var pause = task.Paused ? null : task.RunConditions?.PauseReason(runHdr, now, zone);
-                            if (runPauses.GetValueOrDefault(task.Id) != pause)
+                            if (reader.Pause(task.Id) != pause)
                             {
-                                engine.SetRuleAutomaticPause(task.Id, pause); runPauses[task.Id] = pause; changed = true;
+                                engine.SetRuleAutomaticPause(task.Id, pause); reader.SetPause(task.Id, pause); changed = true;
                             }
                             if (!task.Paused && task.RunConditions?.TimeWindow?.NextBoundary(now, zone) is { } boundary && (next is null || boundary < next)) next = boundary;
                         }

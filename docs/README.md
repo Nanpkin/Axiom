@@ -6,6 +6,7 @@
 |---|---|
 | 本轮代码与测试 | [短定位表](development/code-map.md) |
 | 开发范围、成本和停止条件 | [工作流](development/workflow.md) |
+| 本机配置迁移 | [手动备份与恢复](user/configuration-backup.md) |
 | UI结构与状态表达 | [UI架构](product/workbench-ui.md) |
 | 技术语义与已接受取舍 | [架构地图](../ARCHITECTURE.md)，再选对应contract/ADR |
 | 产品范围与候选 | [功能清单](product/functional-roadmap.md)、[产品范围](product/v1-scope.md) |

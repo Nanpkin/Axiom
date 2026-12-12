@@ -6,7 +6,7 @@ public interface IActivityHistory
 {
     // Fast, bounded enqueue only; must not perform storage I/O on the caller.
     void Record(ActivityEvent entry);
-    Task<ActivityPage> ReadAsync(long? beforeId, int pageSize, CancellationToken token);
+    Task<ActivityPage> ReadAsync(long? beforeId, int pageSize, CancellationToken token, string? ruleId = null, bool includeResults = false);
     Task<ActivityRecord?> ReadDetailAsync(long id, CancellationToken token);
     Task<ActivityCleanupResult> ClearBeforeAsync(DateTimeOffset beforeUtc, CancellationToken token);
 }
@@ -30,11 +30,12 @@ public sealed partial class EngineHost
         history?.Record(entry);
     }
 
-    public Task<ActivityPage> ReadActivityAsync(string principal, long? beforeId, int pageSize, CancellationToken token)
+    public Task<ActivityPage> ReadActivityAsync(string principal, long? beforeId, int pageSize, CancellationToken token, string? ruleId = null, bool includeResults = false)
     {
         if (beforeId is <= 0) throw new ArgumentException("活动记录位置无效。");
         if (pageSize is < 1 or > 64) throw new ArgumentOutOfRangeException(nameof(pageSize));
-        return AuthorizedHistory(principal).ReadAsync(beforeId, pageSize, token);
+        if (ruleId is not null && !Guid.TryParseExact(ruleId, "D", out _)) throw new ArgumentException("规则标识无效。");
+        return AuthorizedHistory(principal).ReadAsync(beforeId, pageSize, token, ruleId, includeResults);
     }
 
     public Task<ActivityPage> ReadActivityAsync(string principal, long? beforeId, CancellationToken token) =>

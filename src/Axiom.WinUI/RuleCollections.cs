@@ -1,6 +1,27 @@
 using System.Text.Json;
+using Axiom.Domain;
 
 namespace Axiom.WinUI;
+
+internal sealed record RuleListState(string Search = "", int Filter = 0, string? Highlight = null)
+{
+    public static readonly string[] States = ["所有状态", "已启用", "自动暂停", "手动暂停"];
+
+    private bool MatchesSearch(AutomationTask task, Func<AutomationTask, IEnumerable<string?>> names)
+    {
+        var query = Search.Trim();
+        return query.Length == 0 || task.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            names(task).Any(name => name?.Contains(query, StringComparison.OrdinalIgnoreCase) == true);
+    }
+
+    public RuleListState Reveal(AutomationTask saved, string state, Func<AutomationTask, IEnumerable<string?>> names) =>
+        new(MatchesSearch(saved, names) ? Search : "", Filter > 0 && States[Filter] == state ? Filter : 0, saved.Id);
+
+    public AutomationTask[] Visible(IEnumerable<AutomationTask> tasks, RuleCollections collections,
+        Func<AutomationTask, string> state, Func<AutomationTask, IEnumerable<string?>> names) =>
+        tasks.Where(t => collections.Includes(t.Id) && (Filter == 0 || state(t) == States[Filter]) && MatchesSearch(t, names))
+            .OrderByDescending(t => t.Id == Highlight).ToArray();
+}
 
 // UI organization only: task identifiers remain owned by the host.
 internal sealed record RuleCollection(string Id, string Name);
@@ -10,6 +31,7 @@ internal sealed record RuleCollections(RuleCollection[] Collections, Dictionary<
     public static RuleCollections Empty => new([], []);
     public string CollectionOf(string taskId) => Assignments.TryGetValue(taskId, out var id) && Collections.Any(x => x.Id == id) ? id : Unfiled;
     public bool Includes(string taskId) => Selected.Length == 0 || CollectionOf(taskId) == Selected;
+    public RuleCollections FileNew(string taskId) => Selected is "" or Unfiled ? this : Move(taskId, Selected);
 
     public RuleCollections Rename(string? id, string name)
     {

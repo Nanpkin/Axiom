@@ -325,6 +325,13 @@ public sealed class HostsToolTests
             var pausedAgain = await runtime.SaveAsync(stored with { Action = stored.Action with { Parameters = stored.Action.Parameters.Add("useSystemProxy", "true") } }, default);
             Assert.Equal(2, pausedAgain.Version); Assert.True(Assert.Single(await store.ListAsync()).Paused);
             Assert.True(HostsCapabilities.Validate(Assert.Single(await store.ListAsync()).Action).UseSystemProxy);
+            await runtime.DeleteAsync(pausedAgain.Id, pausedAgain.Version, default);
+            var recreated = await runtime.SaveAsync(task, default);
+            Assert.Equal(3, recreated.Version);
+            Assert.Equal(3, Assert.Single((await runtime.ReadAsync(default)).Tasks).Version);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.DeleteAsync(saved.Id, saved.Version, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.SaveAsync(pausedAgain, default));
+            Assert.Equal(3, Assert.Single(await store.ListAsync()).Version);
             await runtime.EnsureSafeToStopAsync(default);
         }
         finally { Directory.Delete(directory, true); }

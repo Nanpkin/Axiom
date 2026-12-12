@@ -32,6 +32,7 @@ internal sealed partial class PluginTaskRuntime
         public bool Connected;
         public string? CapturedSelection;
         public bool ReleaseConfirmed;
+        public ActivityRule[]? Rules;
         public TimeSpan OperationTimeout = TimeSpan.FromSeconds(15);
     }
     private void SetRestorableAuthorization(ResourceKey key, long generation, bool authorized)
@@ -72,7 +73,7 @@ internal sealed partial class PluginTaskRuntime
         }
     }
     private (SettingLease? Lease, bool First, string? Error) ClaimSettingLease(ResourceKey key, long generation,
-        string? selection, TimeSpan operationTimeout, NamedPipeClientStream candidate)
+        string? selection, TimeSpan operationTimeout, NamedPipeClientStream candidate, ActivityRule[]? rules)
     {
         lock (settingGate)
         {
@@ -83,6 +84,7 @@ internal sealed partial class PluginTaskRuntime
             var first = item.Lease is null;
             if (first) { item.Lease = new(candidate) { CapturedSelection = selection }; settingLeases.Add(item.Lease); }
             item.Lease!.OperationTimeout = operationTimeout;
+            item.Lease.Rules = rules;
             return (item.Lease, first, null);
         }
     }
@@ -116,6 +118,7 @@ internal sealed partial class PluginTaskRuntime
                 invocation.Parameters["executable"] + "\n" + source,
             _ => null
         };
+        var rules = ActivityRules(desired.Origins);
         var prior = PriorSettingLease(desired.Key, desired.Generation, selection, out var startPriorRelease);
         if (prior is not null)
         {
@@ -125,12 +128,12 @@ internal sealed partial class PluginTaskRuntime
             if (!prior.ReleaseConfirmed)
             {
                 FailSettingGeneration(desired.Key, desired.Generation);
-                Record("新范围未执行", "原目标释放结果未确认；没有捕获或修改新范围，不自动重试。", ActivityLevel.Warning);
+                Record("新范围未执行", "原目标释放结果未确认；没有捕获或修改新范围，不自动重试。", ActivityLevel.Warning, rules: rules);
                 return new(OutcomeStatus.Failed, "原目标释放结果未确认，新范围未执行。", id, FailureKind.Permanent);
             }
         }
         var candidate = Client();
-        var claim = ClaimSettingLease(desired.Key, desired.Generation, selection, operationTimeout, candidate);
+        var claim = ClaimSettingLease(desired.Key, desired.Generation, selection, operationTimeout, candidate, rules);
         if (!claim.First) candidate.Dispose();
         if (claim.Lease is not { } lease) return new(OutcomeStatus.Failed, claim.Error!, id, FailureKind.Permanent);
         var first = claim.First;
@@ -165,13 +168,13 @@ internal sealed partial class PluginTaskRuntime
             {
                 BlockSettingLease(desired.Key, lease, desired.Generation);
                 StartSettingRelease(desired.Key, lease);
-                Record("条件设置未完成", receipt.Reason!, ActivityLevel.Warning);
+                Record("条件设置未完成", receipt.Reason!, ActivityLevel.Warning, rules: rules);
                 return new(receipt.Status!.Value, receipt.Reason!, id, FailureKind.Permanent);
             }
             var authorization = SettingAuthorizationState(desired.Key, lease, desired.Generation);
             if (authorization == 0) throw new OperationCanceledException("设置条件已结束。");
             if (authorization == 1) return new(OutcomeStatus.Rejected, "设置代际已变化；原租约供当前代际更新，不将旧回执报告为当前结果。", id);
-            Record(invocation.Parameters.GetValueOrDefault("followCondition") == "true" ? "托盘跟随已启用" : "条件设置已确认", receipt.Reason!, ActivityLevel.Success);
+            Record(invocation.Parameters.GetValueOrDefault("followCondition") == "true" ? "托盘跟随已启用" : "条件设置已确认", receipt.Reason!, ActivityLevel.Success, rules: rules);
             return new(OutcomeStatus.Succeeded, receipt.Reason!, id);
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
@@ -179,7 +182,7 @@ internal sealed partial class PluginTaskRuntime
             BlockSettingLease(desired.Key, lease, desired.Generation);
             StartSettingRelease(desired.Key, lease);
             var message = error is OperationCanceledException ? "条件设置已取消或通信超时；可能已修改，释放结果另行确认，不自动重试。" : error.Message;
-            Record("条件设置未确认", message, ActivityLevel.Warning);
+            Record("条件设置未确认", message, ActivityLevel.Warning, rules: rules);
             return new(OutcomeStatus.Failed, message, id, FailureKind.Permanent);
         }
         finally { if (entered) lease.Serial.Release(); }
@@ -254,7 +257,7 @@ internal sealed partial class PluginTaskRuntime
             if (lease.Release is null)
             {
                 BlockSettingLease(key, lease, null);
-                Record("条件设置连接中断", "会话端会尝试按本轮最后确认值释放；未收到恢复回执，不假称已恢复。", ActivityLevel.Warning);
+                Record("条件设置连接中断", "会话端会尝试按本轮最后确认值释放；未收到恢复回执，不假称已恢复。", ActivityLevel.Warning, rules: lease.Rules);
                 StartSettingRelease(key, lease);
             }
         }
@@ -290,10 +293,10 @@ internal sealed partial class PluginTaskRuntime
             var receipt = await SettingExchangeAsync(lease, "lease-setting-release", null, cleanup.Token);
             lease.ReleaseConfirmed = receipt.Status == OutcomeStatus.Succeeded;
             Record(receipt.Status == OutcomeStatus.Succeeded ? "条件设置已释放" : "条件设置释放未确认", receipt.Reason!,
-                receipt.Status == OutcomeStatus.Succeeded ? ActivityLevel.Success : ActivityLevel.Warning);
+                receipt.Status == OutcomeStatus.Succeeded ? ActivityLevel.Success : ActivityLevel.Warning, rules: lease.Rules);
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
-        { Record("条件设置释放未确认", "没有收到有效释放回执；会话端仍保留原生准入直到真实工作及清理结束。可能未恢复，不重试。", ActivityLevel.Warning); }
+        { Record("条件设置释放未确认", "没有收到有效释放回执；会话端仍保留原生准入直到真实工作及清理结束。可能未恢复，不重试。", ActivityLevel.Warning, rules: lease.Rules); }
         finally
         {
             lease.Lifetime.Cancel(); lease.Pipe.Dispose();

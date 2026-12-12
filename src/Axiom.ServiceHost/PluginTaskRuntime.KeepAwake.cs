@@ -19,6 +19,7 @@ internal sealed partial class PluginTaskRuntime
     }
     private sealed class PowerLease(NamedPipeClientStream pipe)
     {
+        public ActivityRule[]? Rules;
         public readonly NamedPipeClientStream Pipe = pipe;
         public readonly CancellationTokenSource Lifetime = new();
         public Task? Cancellation;
@@ -62,7 +63,7 @@ internal sealed partial class PluginTaskRuntime
             if (item.FailedGeneration == desired.Generation)
                 return new(OutcomeStatus.Failed, "保持唤醒连接已中断；等待条件重新成立或暂停后启用，不会自动重新申请。", id, FailureKind.Permanent);
             if (item.Lease is not null) return new(OutcomeStatus.Succeeded, "Axiom 已持有此保持唤醒请求。", id);
-            item.Lease = lease = new(Client());
+            item.Lease = lease = new(Client()) { Rules = ActivityRules(desired.Origins) };
             powerLeases.Add(lease);
         }
         var retained = false;
@@ -91,7 +92,7 @@ internal sealed partial class PluginTaskRuntime
                     !current.Authorized || !ReferenceEquals(current.Lease, lease)) throw new OperationCanceledException("保持唤醒条件已结束。");
                 retained = true;
             }
-            Record("已保持唤醒", desired.Key.ResourceId == "display" ? "条件成立，已申请保持系统和屏幕运行。" : "条件成立，已申请保持系统运行；屏幕仍可关闭。", ActivityLevel.Success);
+            Record("已保持唤醒", desired.Key.ResourceId == "display" ? "条件成立，已申请保持系统和屏幕运行。" : "条件成立，已申请保持系统运行；屏幕仍可关闭。", ActivityLevel.Success, rules: lease.Rules);
             // Starting an async reader can synchronously complete; never start it under powerGate.
             lease.Monitor = MonitorPowerLeaseAsync(desired.Key, lease);
             return new(OutcomeStatus.Succeeded, response.Reason, id);
@@ -100,7 +101,7 @@ internal sealed partial class PluginTaskRuntime
         {
             BlockFailedPowerApply(desired.Key, lease, desired.Generation);
             var message = error is OperationCanceledException ? "保持唤醒请求已取消或通信中断，连接关闭后释放请求。" : error.Message;
-            Record("保持唤醒未完成", message, ActivityLevel.Warning);
+            Record("保持唤醒未完成", message, ActivityLevel.Warning, rules: lease.Rules);
             return new(OutcomeStatus.Failed, message, id, FailureKind.Permanent);
         }
         finally { if (!retained) await DisposePowerLeaseAsync(desired.Key, lease); }
@@ -111,14 +112,14 @@ internal sealed partial class PluginTaskRuntime
         {
             await ProviderProtocol.ReadAsync(lease.Pipe, lease.Lifetime.Token);
             BlockLostPowerLease(key, lease);
-            Record("保持唤醒连接中断", "会话程序结束了保持唤醒连接；等待新的条件或暂停后启用。", ActivityLevel.Warning);
+            Record("保持唤醒连接中断", "会话程序结束了保持唤醒连接；等待新的条件或暂停后启用。", ActivityLevel.Warning, rules: lease.Rules);
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
         {
             if (!lease.Lifetime.IsCancellationRequested)
             {
                 BlockLostPowerLease(key, lease);
-                Record("保持唤醒连接中断", "会话程序连接不可用；等待新的条件或暂停后启用，不会自动重新申请。", ActivityLevel.Warning);
+                Record("保持唤醒连接中断", "会话程序连接不可用；等待新的条件或暂停后启用，不会自动重新申请。", ActivityLevel.Warning, rules: lease.Rules);
             }
         }
         finally

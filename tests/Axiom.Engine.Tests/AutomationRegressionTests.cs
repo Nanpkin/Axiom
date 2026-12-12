@@ -64,6 +64,35 @@ public sealed class AutomationRegressionTests
         Assert.Equal(1, executor.Count);
     }
 
+    [Fact(Timeout = 60000)]
+    public async Task GeneratedCommandsOutliveReceiptCapacityWithoutEvictingExplicitIds()
+    {
+        var executor = new FakeExecutor();
+        using var f = new AutomationFixture(executor);
+        f.Engine.SetRule(f.Rule(command: true));
+        f.Engine.StartExecution(new(concurrency: 1));
+        Command Manual(Guid id) => new(id, Output, StateValue.From(Schema, true), "owner", f.Clock.UtcNow.AddSeconds(10), false);
+        var original = Manual(Guid.NewGuid());
+        Assert.Equal(OutcomeStatus.Accepted, f.Engine.SubmitManualCommand(original).Status);
+        await f.Engine.WaitForIdleAsync();
+        f.Engine.ReleaseOverride(Output, "owner");
+        for (var i = 0; i < 65_537; i++)
+        {
+            f.Update(true);
+            await f.Engine.WaitForIdleAsync();
+            f.Update(false);
+        }
+        Assert.Equal(65_538, executor.Calls);
+        Assert.Equal(OutcomeStatus.Accepted, f.Engine.SubmitNewManualCommand(Manual).Status);
+        await f.Engine.WaitForIdleAsync();
+        Assert.Equal(65_539, executor.Calls);
+        Assert.Equal("DuplicateCommandId", f.Engine.SubmitManualCommand(original).Reason);
+        Assert.Throws<ArgumentException>(() => f.Engine.SubmitNewManualCommand(_ => original));
+        Assert.Equal(OutcomeStatus.Accepted, f.Engine.SubmitManualCommand(Manual(Guid.NewGuid())).Status);
+        await f.Engine.WaitForIdleAsync();
+        Assert.Equal(65_540, executor.Calls);
+    }
+
     [Fact(Timeout = 10000)]
     public async Task ExecutorExceptionDoesNotInventSuccessOrStartRetryLoop()
     {
