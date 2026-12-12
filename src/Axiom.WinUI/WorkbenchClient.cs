@@ -35,8 +35,6 @@ internal static class WorkbenchClient
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(shutdown ? 40 : 13));
         await pipe.ConnectForUserAsync(3000, timeout.Token);
         await AutomationProtocol.WriteAsync(pipe, request with { DeadlineUtc = DateTimeOffset.UtcNow.AddSeconds(shutdown ? 40 : 12) }, timeout.Token);
-        var response = await AutomationProtocol.ReadAsync(pipe, timeout.Token);
-        if (response.Version != 1 || response.RequestId != request.RequestId) throw new InvalidDataException();
-        return response;
+        return await AutomationProtocol.ReadResponseAsync(pipe, request, timeout.Token);
     }
 }

@@ -29,6 +29,8 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
     private bool startupDispatched;
     private bool? firstBoot;
     private AutomationTask[] tasks = [];
+    // Keep incompatible persisted tasks visible for repair/deletion, outside every execution and observation path.
+    private readonly Dictionary<string, AutomationTask> unavailableTasks = [];
     private CancellationTokenSource? watchCancel;
     private Task? watcher;
     private ResourceKey[] watching = [];
@@ -76,8 +78,13 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
                 if (FollowsTray(task)) CheckTrayOwnership(task);
                 SetTaskRule(task);
             }
-            catch (ArgumentException error) { Record("任务暂不可用", task.Title + "：" + error.Message, ActivityLevel.Warning); }
+            catch (ArgumentException error)
+            {
+                if (!IsTrayToolTask(task)) unavailableTasks.Add(task.Id, task);
+                Record("任务暂不可用", task.Title + "：" + error.Message, ActivityLevel.Warning);
+            }
         }
+        tasks = [.. tasks.Where(t => !unavailableTasks.ContainsKey(t.Id))];
         startupTasks = tasks.Where(t => !t.Paused && t.Detection.CapabilityId is AxiomStartupPlugin.CapabilityId or TrayTool.Trigger).ToImmutableDictionary(t => t.Id, t => t.Version);
         if (bindings.ContainsKey(AxiomStartupPlugin.CapabilityId))
         {
@@ -206,7 +213,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
             if (candidate > 128) throw new ArgumentException("启用的插件任务最多检测 128 个资源。");
             var saved = await database.SaveAsync(task, token);
             lock (statusGate)
-            { SetTaskRule(saved); tasks = tasks.Where(t => t.Id != saved.Id).Append(saved).ToArray(); PublishRunStates(); }
+            { SetTaskRule(saved); unavailableTasks.Remove(saved.Id); tasks = tasks.Where(t => t.Id != saved.Id).Append(saved).ToArray(); PublishRunStates(); }
             WakeRunConditions();
             await RefreshObservationAsync();
             await RefreshWindowTaskAsync(saved, token);
@@ -222,7 +229,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         try
         {
             await database.DeleteAsync(id, expectedVersion, token);
-            lock (statusGate) { engine.RemoveRule(id); tasks = tasks.Where(t => t.Id != id).ToArray(); runPauses.Remove(id); PublishRunStates(); }
+            lock (statusGate) { engine.RemoveRule(id); unavailableTasks.Remove(id); tasks = tasks.Where(t => t.Id != id).ToArray(); runPauses.Remove(id); PublishRunStates(); }
             WakeRunConditions();
             await RefreshObservationAsync(); Record("任务已删除", "尚未执行的动作已取消。", ActivityLevel.Success);
         }
@@ -233,7 +240,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, ICapab
         await gate.WaitAsync(token);
         try
         {
-            lock (statusGate) return new([.. tasks.Where(t => !IsTrayToolTask(t) && !IsWheelToolTask(t))], [.. compiler.Catalog.Where(c => c.Id != TrayTool.Trigger)], [.. Combinations.Where(c => c.DetectionId != TrayTool.Trigger)], DetectionAvailable, state, reason, at,
+            lock (statusGate) return new([.. tasks.Where(t => !IsTrayToolTask(t) && !IsWheelToolTask(t)), .. unavailableTasks.Values], [.. compiler.Catalog.Where(c => c.Id != TrayTool.Trigger)], [.. Combinations.Where(c => c.DetectionId != TrayTool.Trigger)], DetectionAvailable, state, reason, at,
                 [.. engine.ReadSnapshot().States.Where(p => watching.Contains(p.Key) || p.Key == GameKey).Select(p => new TaskObservation(
                     p.Key.CapabilityId == GameModeCapabilities.State ? "游戏模式" : p.Key.CapabilityId == HdrStateCapabilities.State ? "主屏HDR状态" : p.Key.CapabilityId == ScreenContentCapabilities.Bright ? "主屏画面分析" : p.Key.CapabilityId == SunshineCapabilities.State ? SunshineCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == KeepAwakeCapabilities.Hold ? p.Key.ResourceId == "display" ? "系统及屏幕保持唤醒" : "系统保持唤醒" : p.Key.CapabilityId == AxiomStartupPlugin.CapabilityId ? tasks.SingleOrDefault(t => t.Id == p.Key.ResourceId)?.Title ?? "Axiom 启动" : p.Key.CapabilityId == SystemEventCapabilities.Event ? SystemEventName(p.Key.ResourceId) : p.Key.CapabilityId == AudioCapabilities.Changed ? p.Key.ResourceId == "output" ? "默认播放设备变化" : "默认通信麦克风变化" : p.Key.CapabilityId == OnceTimeCapabilities.Due ? OnceTimeCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == FileArrivalCapabilities.Arrived ? FileArrivalCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == WindowOnceCapabilities.Due ? WindowOnceCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == WindowedIntervalCapabilities.Due ? WindowedIntervalCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == MonthlyTimeCapabilities.Due ? MonthlyTimeCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == DailyTimeCapabilities.Due ? DailyTimeCapabilities.Label(p.Key.ResourceId) : p.Key.CapabilityId == IntervalCapabilities.Elapsed ? "每隔 " + p.Key.ResourceId + " 分钟" : p.Key.ResourceId,
                     p.Key.CapabilityId == ScreenContentCapabilities.Bright ? observationReasons.GetValueOrDefault(p.Key, "正在等待主屏画面检测。") : p.Value.Observation.Quality != StateQuality.Known ? observationReasons.GetValueOrDefault(p.Key, "状态未知") : p.Key.CapabilityId == WindowOnceCapabilities.Due ? observationReasons.GetValueOrDefault(p.Key, "等待选定时段，成功后本时段不再重复。") : p.Key.CapabilityId == OnceTimeCapabilities.Due ? observationReasons.GetValueOrDefault(p.Key, "等待指定日期和时刻") : p.Key.CapabilityId == HotkeyCapabilities.Pressed

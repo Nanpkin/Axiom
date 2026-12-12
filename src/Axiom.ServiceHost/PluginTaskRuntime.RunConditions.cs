@@ -24,7 +24,8 @@ internal sealed partial class PluginTaskRuntime
         engine.SetRule(compiler.Compile(task, sid, scope), pause); runPauses[task.Id] = pause;
     }
     private ImmutableArray<TaskRunStatus> CurrentRunStates() => [.. tasks.Where(t => !IsTrayToolTask(t) && !IsWheelToolTask(t))
-        .Select(t => new TaskRunStatus(t.Id, !t.Paused && runPauses.GetValueOrDefault(t.Id) is not null, t.Paused ? null : runPauses.GetValueOrDefault(t.Id)))];
+        .Select(t => new TaskRunStatus(t.Id, !t.Paused && runPauses.GetValueOrDefault(t.Id) is not null, t.Paused ? null : runPauses.GetValueOrDefault(t.Id))),
+        .. unavailableTasks.Values.Select(t => new TaskRunStatus(t.Id, !t.Paused, "任务暂不可用，原配置已保留。请检查检测和动作设置，或删除此任务。"))];
     private void WakeRunConditions() => runWake.Writer.TryWrite(1);
     private void PublishRunStates()
     { foreach (var subscriber in runStateSubscribers) subscriber.Writer.TryWrite(1); }

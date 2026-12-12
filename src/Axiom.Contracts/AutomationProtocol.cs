@@ -26,19 +26,23 @@ public sealed record AutomationMessage(int Version, string Type, string RequestI
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameModeSettings? GameModeSettings = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameModeSnapshot? GameMode = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ActivityRecord? ActivityDetail = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DetectionAvailable = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DetectionAvailable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SnapshotBytes = null);
 
 public sealed record LoginStartupStatus(bool Registered, bool CurrentLocation, bool LauncherAvailable, string? Error = null);
 
 public static class AutomationProtocol
 {
     public const int MaximumFrame = 262144;
+    // One request frame per stored task, plus the saved task, legacy HDR data, catalog and observations.
+    public const int MaximumSnapshotBytes = (AutomationTaskLimits.MaximumTasks + 8) * MaximumFrame;
     public static string PipeName(string sid, int? sessionId = null) => SessionPipeName.Create("axiom-tasks-v1-", sid, sessionId);
     // Local UTF-8 pipe payloads need no ASCII-only escaping; retain the same frame bound and strict reader.
     private static readonly JsonSerializerOptions Options = new() { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
     public static void ValidateRequest(AutomationMessage request, DateTimeOffset now, bool shortcutAgent = false)
     {
+        if (request.SnapshotBytes is not null) throw new InvalidDataException("快照分帧只用于后台回执。");
         if (request.ActivityDetail is not null) throw new InvalidDataException("活动详情只用于后台回执。");
         if (request.Type == "read-activity-detail")
         {
@@ -135,19 +139,60 @@ public static class AutomationProtocol
             throw new InvalidDataException("请在工具箱中管理亮度滚轮工具。");
         if (request.Type == "save") TaskDetectionExpressions.ValidateTask(request.Task!);
     }
-    public static async Task WriteAsync(Stream stream, AutomationMessage message, CancellationToken token)
+    public static Task WriteAsync(Stream stream, AutomationMessage message, CancellationToken token) =>
+        WriteFrameAsync(stream, JsonSerializer.SerializeToUtf8Bytes(message, Options), token);
+
+    private static async Task WriteFrameAsync(Stream stream, ReadOnlyMemory<byte> bytes, CancellationToken token)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(message, Options);
         if (bytes.Length > MaximumFrame) throw new InvalidDataException("请求过大。");
         var header = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(header, bytes.Length);
         await stream.WriteAsync(header, token); await stream.WriteAsync(bytes, token); await stream.FlushAsync(token);
     }
-    public static async Task<AutomationMessage> ReadAsync(Stream stream, CancellationToken token)
+    private static async Task<int> ReadLengthAsync(Stream stream, CancellationToken token)
     {
         var header = new byte[4]; await stream.ReadExactlyAsync(header, token);
         var length = BinaryPrimitives.ReadInt32LittleEndian(header);
         if (length is < 1 or > MaximumFrame) throw new InvalidDataException("请求过大。");
+        return length;
+    }
+    public static async Task<AutomationMessage> ReadAsync(Stream stream, CancellationToken token)
+    {
+        var length = await ReadLengthAsync(stream, token);
         var bytes = new byte[length]; await stream.ReadExactlyAsync(bytes, token);
         return JsonSerializer.Deserialize<AutomationMessage>(bytes, Options) ?? throw new InvalidDataException("空请求。");
+    }
+
+    // One request per ordered pipe. Split a single immutable reply, never re-read changing task data between frames.
+    public static async Task WriteSnapshotAsync(Stream stream, AutomationMessage reply, CancellationToken token)
+    {
+        if (reply.Snapshot is null || reply.Type is not ("snapshot" or "saved" or "deleted") || reply.SnapshotBytes is not null)
+            throw new InvalidDataException("任务快照无效。");
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(reply, Options);
+        if (bytes.Length > MaximumSnapshotBytes) throw new InvalidDataException("任务快照超过总容量。");
+        if (bytes.Length > MaximumFrame)
+            await WriteAsync(stream, new(1, "snapshot-stream", reply.RequestId, SnapshotBytes: bytes.Length), token);
+        for (var offset = 0; offset < bytes.Length; offset += MaximumFrame)
+            await WriteFrameAsync(stream, bytes.AsMemory(offset, Math.Min(MaximumFrame, bytes.Length - offset)), token);
+    }
+
+    public static async Task<AutomationMessage> ReadResponseAsync(Stream stream, AutomationMessage request, CancellationToken token)
+    {
+        var reply = await ReadAsync(stream, token);
+        if (reply.Version != 1 || reply.RequestId != request.RequestId) throw new InvalidDataException("回执标识不匹配。");
+        if (reply.Type != "snapshot-stream" && reply.SnapshotBytes is null) return reply;
+        var expected = request.Type switch { "read" => "snapshot", "save" => "saved", "delete" => "deleted", _ => null };
+        if (expected is null || reply.Type != "snapshot-stream" || reply.SnapshotBytes is not int total ||
+            total <= MaximumFrame || total > MaximumSnapshotBytes) throw new InvalidDataException("任务快照分帧声明无效。");
+        var bytes = new byte[total];
+        for (var offset = 0; offset < total; offset += MaximumFrame)
+        {
+            var length = await ReadLengthAsync(stream, token);
+            if (length != Math.Min(MaximumFrame, total - offset)) throw new InvalidDataException("任务快照分帧长度无效。");
+            await stream.ReadExactlyAsync(bytes.AsMemory(offset, length), token);
+        }
+        var result = JsonSerializer.Deserialize<AutomationMessage>(bytes, Options);
+        if (result?.Snapshot is null || result.Version != 1 || result.Type != expected || result.RequestId != request.RequestId ||
+            result.SnapshotBytes is not null) throw new InvalidDataException("任务快照回执不匹配。");
+        return result;
     }
 }

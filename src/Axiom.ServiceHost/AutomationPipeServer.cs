@@ -185,16 +185,15 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                 if (request.Type == "save")
                 {
                     var backend = router.Resolve(request.Task!);
-                    var existing = (await ReadAsync(deadline.Token)).Tasks.SingleOrDefault(x => x.Id == request.Task!.Id);
-                    if (existing is not null && !ReferenceEquals(router.Resolve(existing), backend))
+                    var existing = await router.FindOwnerAsync(request.Task!.Id, deadline.Token);
+                    if (existing is not null && !ReferenceEquals(existing, backend))
                         throw new InvalidOperationException("更换执行适配器需要新建任务，原任务不会被覆盖。");
                     saved = await backend.SaveAsync(request.Task!, deadline.Token);
                 }
                 if (request.Type == "delete")
                 {
-                    var snapshot = await ReadAsync(deadline.Token);
-                    var task = snapshot.Tasks.SingleOrDefault(x => x.Id == request.Id) ?? throw new InvalidOperationException("任务已不存在。");
-                    await router.Resolve(task).DeleteAsync(task.Id, request.ExpectedVersion!.Value, deadline.Token);
+                    var owner = await router.FindOwnerAsync(request.Id!, deadline.Token) ?? throw new InvalidOperationException("任务已不存在。");
+                    await owner.DeleteAsync(request.Id!, request.ExpectedVersion!.Value, deadline.Token);
                 }
                 if (request.Type == "shutdown")
                 {
@@ -203,7 +202,7 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                     exit.Cancel(); return;
                 }
                 var type = request.Type == "save" ? "saved" : request.Type == "delete" ? "deleted" : "snapshot";
-                await AutomationProtocol.WriteAsync(pipe, new(1, type, request.RequestId, Task: saved, Snapshot: await ReadAsync(deadline.Token)), deadline.Token);
+                await AutomationProtocol.WriteSnapshotAsync(pipe, new(1, type, request.RequestId, Task: saved, Snapshot: await ReadAsync(deadline.Token)), deadline.Token);
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
