@@ -48,9 +48,12 @@ internal static class RuleBehaviorSummary
         else
         {
             var label = snapshot!.Capabilities.FirstOrDefault(c => c.Kind == TaskCapabilityKind.Action && c.Id == action.OriginalActionId)?.Name ?? action.Name;
-            var delay = Number(invocation, "delaySeconds", 86400) switch
+            var stateCommand = action is { SupportsTimeWindow: true, OriginalActionId: null } &&
+                draft.Complete && draft.SupportsAction(action, snapshot.Combinations) &&
+                draft.Detections().All(d => Find(d, TaskCapabilityKind.Detection) is { IsStateCondition: true });
+            var delay = DelaySeconds(invocation) switch
             {
-                > 0 and var seconds => $"等待 {seconds} 秒后",
+                > 0 and var seconds => (stateCommand ? "条件持续成立 " : "等待 ") + seconds.ToString(CultureInfo.InvariantCulture) + " 秒后",
                 null when invocation.Parameters.ContainsKey("delaySeconds") => "（延迟时间待确认）",
                 _ => ""
             };
@@ -63,7 +66,8 @@ internal static class RuleBehaviorSummary
                 {
                     "true" => "打开所选显示器的 HDR", "false" => "关闭所选显示器的 HDR", _ => "设置 HDR（目标未确认）"
                 }) + Parameters(action, invocation) : label + Parameters(action, invocation);
-                var trigger = draft.Composite ? $"当{condition}成立时" :
+                var trigger = stateCommand ? $"触发条件为{condition}。只有条件从不成立变为成立时" :
+                    draft.Composite ? $"当{condition}成立时" :
                     draft.Detection is { } item && Find(item, TaskCapabilityKind.Detection) is { } descriptor
                     ? descriptor switch
                     {
@@ -72,6 +76,7 @@ internal static class RuleBehaviorSummary
                         _ => $"检测到{condition}时"
                     } : condition;
                 lines.Add($"{trigger}，{delay}尝试{operation}。" + Ending(action, invocation));
+                if (stateCommand) lines.Add("首次检测时条件已成立，不补执行。");
             }
             if (!draft.SupportsAction(action, snapshot.Combinations))
                 lines.Add("检测与动作的组合未确认，请检查后再保存。");
@@ -165,6 +170,17 @@ internal static class RuleBehaviorSummary
     private static int CountTargets(string value) =>
         value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase).Count();
+
+    private static decimal? DelaySeconds(TaskInvocation invocation)
+    {
+        // These command compilers accept fractional seconds. Restorable variants and
+        // other commands use integer seconds even when the UI field looks identical.
+        if (invocation.CapabilityId is "program.start" or "program.close" or WindowCapabilities.Close
+            or WindowCapabilities.State or WindowMonitorCapabilities.Move or TrayCapabilities.Hide or TrayCapabilities.Show)
+            return decimal.TryParse(invocation.Parameters.GetValueOrDefault("delaySeconds"), NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var seconds) && seconds is >= 0 and <= 86400 ? seconds : null;
+        return Number(invocation, "delaySeconds", 86400);
+    }
 
     private static int? Number(TaskInvocation invocation, string key, int maximum) =>
         int.TryParse(invocation.Parameters.GetValueOrDefault(key), NumberStyles.None, CultureInfo.InvariantCulture, out var value)

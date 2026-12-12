@@ -63,6 +63,43 @@ public sealed class RuleBehaviorSummaryTests
     }
 
     [Fact]
+    public void StateCommandsNeedAnEdgeAndAllowFractionalProgramDelays()
+    {
+        var action = ProgramCapabilities.Describe(true) with { SupportsTimeWindow = true };
+        var draft = new TaskEditorState();
+        draft.Load(new("id", 1, "private", false, Defaults(Running), Defaults(action)));
+        draft.SetParameter(TaskCapabilityKind.Detection, "processNames", "private.exe");
+        draft.SetParameter(TaskCapabilityKind.Action, "delaySeconds", "0.5");
+        draft.SetParameter(TaskCapabilityKind.Action, "arguments", "private");
+        var summary = RuleBehaviorSummary.Describe(draft, Catalog(Running, action));
+        Assert.Contains("从不成立变为成立", summary);
+        Assert.Contains("首次检测时条件已成立，不补执行", summary);
+        Assert.Contains("持续成立 0.5 秒后", summary);
+        Assert.DoesNotContain("private", summary);
+        draft.Load(new("id", 1, "private", false, Defaults(Running), Defaults(Brightness)));
+        draft.SetParameter(TaskCapabilityKind.Action, "delaySeconds", "0.5");
+        Assert.Contains("延迟时间待确认", RuleBehaviorSummary.Describe(draft, Catalog(Running, Brightness)));
+    }
+
+    [Fact]
+    public void EventsAndContinuousControlsDoNotClaimARequiredTransition()
+    {
+        foreach (var (detection, action) in new[]
+        {
+            (Clock, Brightness), (HotkeyCapabilities.Detection, Brightness),
+            (Running, BuiltInBrightnessRestoreCapabilities.Descriptor), (Running, KeepAwakeCapabilities.Descriptor),
+            (Running, new HdrTaskAction().Descriptor)
+        })
+        {
+            var draft = new TaskEditorState();
+            draft.Load(new("id", 1, "private", false, Defaults(detection), Defaults(action)));
+            var summary = RuleBehaviorSummary.Describe(draft, Catalog(detection, action));
+            Assert.DoesNotContain("从不成立变为成立", summary);
+            Assert.DoesNotContain("首次检测时条件已成立", summary);
+        }
+    }
+
+    [Fact]
     public void CountsUseValidatedThresholdAndNeverEchoInvalidInput()
     {
         var draft = new TaskEditorState();
