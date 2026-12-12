@@ -48,6 +48,21 @@ public sealed class WorkbenchNavigationTests
     }
 
     [Fact]
+    public void LateUsageDraftCannotOverwriteEditorOrAnotherSession()
+    {
+        var route = new WorkbenchNavigation();
+        route.Open(Page.Usage);
+        var current = route.CaptureUsageDraftOrigin("session");
+        Assert.True(current("session", true));
+        Assert.False(current("other", true));
+        Assert.False(current("session", false));
+        route.BeginEditor(Page.Rules);
+        Assert.False(current("session", true));
+        route.Open(Page.Usage);
+        Assert.False(current("session", true));
+    }
+
+    [Fact]
     public async Task StaleConfirmationDoesNotDiscardANewerEditor()
     {
         var route = new WorkbenchNavigation();

@@ -38,6 +38,13 @@ internal sealed class WorkbenchNavigation
 
     public void CompleteEditor() => Open(Screen);
 
+    public Func<string?, bool, bool> CaptureUsageDraftOrigin(string sessionId)
+    {
+        var before = current;
+        return (selectedId, windowVisible) => windowVisible && before.Screen == Page.Usage &&
+            ReferenceEquals(before, current) && selectedId == sessionId;
+    }
+
     // A sidebar choice has an explicit destination. Back and Cancel return to the entry point.
     public async Task<bool> TryLeaveAsync(Page? destination, bool dirty, Func<Task<bool>> confirm)
     {
