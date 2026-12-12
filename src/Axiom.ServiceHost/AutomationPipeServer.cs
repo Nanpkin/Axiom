@@ -149,9 +149,9 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                     await AutomationProtocol.WriteAsync(pipe, new(1, "activity-detail", request.RequestId, ActivityDetail: record), deadline.Token);
                     return;
                 }
-                if (request.Type == "read-activity")
+                if (request.Type is "read-activity" or "read-rule-activity")
                 {
-                    var activity = await engine.ReadActivityAsync(actualSid!, request.ActivityBeforeId, request.ActivityPageSize ?? SqliteActivityStore.DefaultPageSize, deadline.Token);
+                    var activity = await engine.ReadActivityAsync(actualSid!, request.ActivityBeforeId, request.ActivityPageSize ?? SqliteActivityStore.DefaultPageSize, deadline.Token, request.Id);
                     await AutomationProtocol.WriteAsync(pipe, new(1, "activity", request.RequestId, Activity: activity), deadline.Token);
                     return;
                 }

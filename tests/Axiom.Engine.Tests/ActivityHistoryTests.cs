@@ -7,6 +7,66 @@ namespace Axiom.Engine.Tests;
 public sealed class ActivityHistoryTests
 {
     [Fact]
+    public async Task RuleHistoryFollowsRenamesAndSharedActionsWithoutMatchingUnrelatedOrLegacyTitles()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "axiom-rule-activity-" + Guid.NewGuid().ToString("N") + ".db");
+        var at = DateTimeOffset.UtcNow;
+        var first = Guid.NewGuid().ToString("D"); var second = Guid.NewGuid().ToString("D");
+        var entry = new ActivityEvent(at, "任务", "执行", "已完成", Subject: "原名");
+        try
+        {
+            using (var store = new SqliteActivityStore(path))
+            {
+                await using var journal = new ActivityJournal(store);
+                using var fixture = new Fixture(); fixture.Engine.ConfigureActivityHistory(journal, "owner");
+                journal.Record(entry);
+                journal.Record(entry with { Rules = [new(first, 1)] });
+                journal.Record(entry with { Rules = [new(second, 1)] });
+                journal.Record(entry with { Subject = "新名", Rules = [new(first, 2), new(second, 1)] });
+                var latest = await fixture.Engine.ReadActivityAsync("owner", null, 1, default, first);
+                Assert.Equal("新名", Assert.Single(latest.Records).Event.Subject);
+                Assert.NotNull(latest.BeforeId);
+                var older = await fixture.Engine.ReadActivityAsync("owner", latest.BeforeId, 1, default, first);
+                Assert.Equal(2, Assert.Single(older.Records).Id);
+                Assert.Null(older.BeforeId);
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Engine.ReadActivityAsync("other", null, 1, default, first));
+            }
+            using var reopened = new SqliteActivityStore(path);
+            var all = reopened.Read(null).Records;
+            Assert.Equal(4, all.Length);
+            Assert.NotEqual(all[1].DetailFingerprint, all[2].DetailFingerprint);
+            Assert.Null(reopened.ReadDetail(1)!.Event.Rules);
+            Assert.Equal(2, reopened.Read(null, 5, second).Records.Length);
+            var origins = reopened.ReadDetail(4)!.Event.Rules!;
+            Assert.Contains(new ActivityRule(first, 2), origins);
+            Assert.Contains(new ActivityRule(second, 1), origins);
+            Assert.Equal(4, reopened.ClearBefore(at.AddSeconds(1)).DeletedCount);
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False");
+            connection.Open();
+            using var count = connection.CreateCommand(); count.CommandText = "SELECT count(*) FROM activity_rules;";
+            Assert.Equal(0L, count.ExecuteScalar());
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task RuleFilterValidatesIdentityAndFullProvenanceFitsDetailFrame()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var request = new AutomationMessage(1, "read-rule-activity", "query", now.AddSeconds(10), Id: Guid.NewGuid().ToString("D"), ActivityPageSize: 64);
+        AutomationProtocol.ValidateRequest(request, now);
+        foreach (var invalid in new[] { request with { Id = null }, request with { Id = "title" }, request with { ActivityBeforeId = -1 }, request with { StartupEnabled = true } })
+            Assert.Throws<InvalidDataException>(() => AutomationProtocol.ValidateRequest(invalid, now));
+        Assert.Throws<InvalidDataException>(() => AutomationProtocol.ValidateRequest(request, now, true));
+        var origins = Enumerable.Range(0, AutomationTaskLimits.MaximumTasks).Select(_ => new ActivityRule(Guid.NewGuid().ToString("D"), long.MaxValue)).ToArray();
+        var record = new ActivityRecord(1, new(now, new string('\u0001', 40), new string('\u0001', 120),
+            new string('\u0001', ActivityJournal.MaximumDetailLength), Subject: new string('\u0001', 120), Rules: origins));
+        using var stream = new MemoryStream();
+        await AutomationProtocol.WriteAsync(stream, new(1, "activity-detail", "detail", ActivityDetail: record), default);
+        Assert.True(stream.Length <= AutomationProtocol.MaximumFrame + 4);
+    }
+
+    [Fact]
     public async Task CompleteDetailsAreDurableAuthorizedAndFetchedIndependentlyOfListSummaries()
     {
         var path = Path.Combine(Path.GetTempPath(), "axiom-detail-" + Guid.NewGuid().ToString("N") + ".db");

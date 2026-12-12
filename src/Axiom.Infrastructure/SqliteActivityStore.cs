@@ -27,6 +27,16 @@ public sealed class SqliteActivityStore : IDisposable
             if (version > 1) throw new InvalidDataException("活动记录数据库版本较新，无法读取。");
             command.CommandText = "CREATE TABLE IF NOT EXISTS activity_records (id INTEGER PRIMARY KEY AUTOINCREMENT, at_utc INTEGER NOT NULL, category TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, level INTEGER NOT NULL, subject TEXT); CREATE INDEX IF NOT EXISTS activity_by_time ON activity_records(at_utc); PRAGMA user_version=1;";
             command.ExecuteNonQuery();
+            // Keep v1 rows readable in both directions. The trigger also covers cleanup by an older host.
+            command.CommandText = """
+                CREATE TABLE IF NOT EXISTS activity_rules (
+                    activity_id INTEGER NOT NULL, rule_id TEXT NOT NULL, version INTEGER NOT NULL,
+                    PRIMARY KEY(activity_id,rule_id)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS activity_by_rule ON activity_rules(rule_id,activity_id);
+                CREATE TRIGGER IF NOT EXISTS activity_rules_cleanup AFTER DELETE ON activity_records
+                BEGIN DELETE FROM activity_rules WHERE activity_id=OLD.id; END;
+                """;
+            command.ExecuteNonQuery();
         }
         catch { connection.Dispose(); throw; }
     }
@@ -46,16 +56,34 @@ public sealed class SqliteActivityStore : IDisposable
             command.Parameters.AddWithValue("$level", (int)entry.Level);
             command.Parameters.AddWithValue("$subject", (object?)entry.Subject ?? DBNull.Value);
             command.ExecuteNonQuery();
+            if (entry.Rules is not { Length: > 0 }) continue;
+            using var link = connection.CreateCommand();
+            link.Transaction = transaction;
+            // activity_rules is WITHOUT ROWID, so these inserts preserve the activity's rowid.
+            link.CommandText = "INSERT INTO activity_rules VALUES(last_insert_rowid(),$rule,$version);";
+            var id = link.Parameters.Add("$rule", SqliteType.Text);
+            var version = link.Parameters.Add("$version", SqliteType.Integer);
+            foreach (var origin in entry.Rules)
+            {
+                id.Value = origin.Id; version.Value = origin.Version;
+                link.ExecuteNonQuery();
+            }
         }
         transaction.Commit();
     }
 
-    public ActivityPage Read(long? beforeId, int pageSize = DefaultPageSize)
+    public ActivityPage Read(long? beforeId, int pageSize = DefaultPageSize, string? ruleId = null)
     {
         if (pageSize is < 1 or > MaximumPageSize) throw new ArgumentOutOfRangeException(nameof(pageSize));
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT id,at_utc,category,title,detail,level,subject FROM activity_records " +
-            (beforeId is null ? "" : "WHERE id < $before ") + "ORDER BY id DESC LIMIT $limit;";
+        // Match before pagination. Keep multi-rule provenance out of summary frames but
+        // include it in the grouping fingerprint so different versions never coalesce.
+        command.CommandText = "SELECT id,at_utc,category,title,detail,level,subject," +
+            "(SELECT group_concat(rule_id || ':' || version) FROM activity_rules WHERE activity_id=r.id) FROM " +
+            (ruleId is null ? "activity_records r WHERE 1 " :
+                "activity_rules a JOIN activity_records r ON r.id=a.activity_id WHERE a.rule_id=$rule ") +
+            (beforeId is null ? "" : "AND r.id < $before ") + "ORDER BY r.id DESC LIMIT $limit;";
+        if (ruleId is not null) command.Parameters.AddWithValue("$rule", ruleId);
         if (beforeId is not null) command.Parameters.AddWithValue("$before", beforeId.Value);
         command.Parameters.AddWithValue("$limit", pageSize + 1);
         using var reader = command.ExecuteReader();
@@ -73,7 +101,14 @@ public sealed class SqliteActivityStore : IDisposable
         command.CommandText = "SELECT id,at_utc,category,title,detail,level,subject FROM activity_records WHERE id=$id;";
         command.Parameters.AddWithValue("$id", id);
         using var reader = command.ExecuteReader();
-        return reader.Read() ? ReadRecord(reader, summary: false) : null;
+        if (!reader.Read()) return null;
+        var record = ReadRecord(reader, summary: false);
+        reader.Close();
+        command.CommandText = "SELECT rule_id,version FROM activity_rules WHERE activity_id=$id ORDER BY rule_id;";
+        using var links = command.ExecuteReader();
+        var rules = new List<ActivityRule>();
+        while (links.Read()) rules.Add(new(links.GetString(0), links.GetInt64(1)));
+        return rules.Count == 0 ? record : record with { Event = record.Event with { Rules = [.. rules] } };
     }
 
     private static ActivityRecord ReadRecord(SqliteDataReader reader, bool summary)
@@ -83,7 +118,8 @@ public sealed class SqliteActivityStore : IDisposable
             reader.GetString(3), detail, (ActivityLevel)reader.GetInt32(5), reader.IsDBNull(6) ? null : reader.GetString(6));
         if (!summary) return new(reader.GetInt64(0), entry);
         var preview = ActivityText.Summary(detail);
-        var fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(detail)));
+        var identity = reader.IsDBNull(7) ? detail : reader.GetString(7) + "\0" + detail;
+        var fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)));
         return new(reader.GetInt64(0), entry with { Detail = preview }, fingerprint);
     }
 
