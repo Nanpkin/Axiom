@@ -54,7 +54,7 @@ public static class AutomationProtocol
         if (request.Configuration is not null) throw new InvalidDataException("备份字段不属于此操作。");
         if (request.SnapshotBytes is not null) throw new InvalidDataException("快照分帧只用于后台回执。");
         if (request.ActivityDetail is not null) throw new InvalidDataException("活动详情只用于后台回执。");
-        if (request.Type == "read-rule-activity")
+        if (request.Type is "read-rule-activity" or "read-rule-diagnostics")
         {
             if (shortcutAgent || !Guid.TryParseExact(request.Id, "D", out _)) throw new InvalidDataException("规则标识无效。");
             ValidateRequest(request with { Type = "read-activity", Id = null }, now);
