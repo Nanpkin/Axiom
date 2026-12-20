@@ -13,7 +13,7 @@ public sealed partial class WorkbenchWindow
         add.IsEnabled = reachable && status?.Combinations.Contains(new(HotkeyCapabilities.Pressed, HotkeyCapabilities.Send)) == true;
         add.Click += async (_, _) => await EditKeyMappingAsync(null);
         content.Children.Add(add);
-        content.Children.Add(Text("启用后全局占用触发键，每次按下向当时的前台窗口发送一次序列。按住不连发。", 13, Muted));
+        content.Children.Add(Text("启用后全局占用触发键，按住不连发。键盘输入发往前台窗口，鼠标侧键由指针位置和捕获状态决定接收窗口。", 13, Muted));
         if (status is null) return;
         foreach (var mapping in status.Tasks.Where(t => t.Detection.CapabilityId == HotkeyCapabilities.Pressed &&
             t.Action.CapabilityId == HotkeyCapabilities.Send && t.DetectionExpression is null))
@@ -55,6 +55,12 @@ public sealed partial class WorkbenchWindow
         var input = Chords("触发键（每行一个，任一触发）", "F8", existing?.Detection);
         var output = Chords("发送序列（每行一步）", "Ctrl + C", existing?.Action);
         body.Children.Add(name); body.Children.Add(input); body.Children.Add(output);
+        body.Children.Add(MouseSideButtons(side => AppendStep(output, side)));
+        static void AppendStep(TextBox target, string step)
+        {
+            var prior = target.Text.TrimEnd();
+            target.Text = prior.Length == 0 ? step : prior + "\n" + step;
+        }
         var key = new ComboBox { Header = "可用主键", ItemsSource = HotkeyCapabilities.Keys, SelectedItem = "F8" };
         var modifiers = Row(8);
         var boxes = new[] { "Ctrl", "Alt", "Shift", "Win" }.Select(label => new CheckBox { Content = label }).ToArray();
@@ -67,7 +73,7 @@ public sealed partial class WorkbenchWindow
             button.Click += (_, _) =>
             {
                 var chord = string.Join(" + ", boxes.Where(b => b.IsChecked == true).Select(b => (string)b.Content).Append((string)key.SelectedItem));
-                target.Text = target.Text.TrimEnd() is { Length: > 0 } prior ? prior + "\n" + chord : chord;
+                AppendStep(target, chord);
             };
             append.Children.Add(button);
         }

@@ -8,6 +8,20 @@ namespace Axiom.Engine.Tests;
 
 public sealed class HotkeyCapabilityTests
 {
+    [Fact]
+    public void SideButtonsAreOrderedOutputStepsOnly()
+    {
+        const string steps = "鼠标后退\nF20\n鼠标前进\n鼠标后退";
+        var action = new TaskInvocation(HotkeyCapabilities.Send, 1,
+            ImmutableDictionary<string, string>.Empty.Add("chords", steps).Add("delaySeconds", "0").Add("repeat", "2"));
+        var sequence = HotkeyCapabilities.Validate(action);
+        Assert.Equal(steps, string.Join("\n", sequence.Select(c => c.ToString())));
+        Assert.Equal(new ushort[] { 5, 0x83, 6, 5 }, sequence.Select(HotkeyCapabilities.VirtualKey));
+        Assert.Throws<ArgumentException>(() => HotkeyCapabilities.ParseList("鼠标后退", true));
+        Assert.Throws<ArgumentException>(() => HotkeyCapabilities.ParseList("鼠标前进", true));
+        Assert.Throws<ArgumentException>(() => HotkeyCapabilities.ParseList("Ctrl+鼠标后退", false));
+    }
+
     private static readonly ValueSchema EventSchema = new("event-count", 1);
     private static readonly ResourceKey EventKey = new("input", "keypress", ResourceScope.Machine);
     private static SourceSession Events(AutomationFixture f)

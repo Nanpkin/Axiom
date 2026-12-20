@@ -50,7 +50,7 @@ public sealed partial class WorkbenchWindow
             ("托盘管理", "\uE73F", "选择需要隐藏的程序托盘图标"),
             ("滚轮调节亮度", "\uE706", "用快捷键和滚轮调整亮度"),
             (Axiom.Contracts.MinecraftTool.Name, "\uE7FC", "PCL 启动时检查 Java 的 NVIDIA 呈现方法"),
-            ("按键映射", "\uE765", "把单键或组合键映射为按键序列"),
+            ("按键映射", "\uE765", "把单键或组合键映射为键盘输入或鼠标侧键"),
             ("定时 Hosts", "\uE774", "按检测条件更新域名解析记录")
         ];
         foreach (var entry in entries)

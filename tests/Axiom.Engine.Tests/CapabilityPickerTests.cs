@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using Axiom.Contracts;
+using Axiom.Infrastructure;
 using Axiom.Domain;
 using Axiom.WinUI;
 
@@ -6,6 +8,24 @@ namespace Axiom.Engine.Tests;
 
 public sealed class CapabilityPickerTests
 {
+    [Fact]
+    public void KeyboardEventsAndMouseOutputAreDiscoverableInOrdinaryRules()
+    {
+        var snapshot = Snapshot(HotkeyCapabilities.Detection, HotkeyCapabilities.Action) with
+            { Combinations = [.. new KeyboardPlugin().Combinations] };
+        var editor = new TaskEditorState();
+        var triggers = new CapabilityPickerState(CapabilityPickerState.Candidates(snapshot, editor, TaskCapabilityKind.Detection), null);
+        triggers.Filter("键盘", "组合键");
+        editor.Select(Assert.Single(triggers.Visible), snapshot.Combinations);
+        Assert.Equal(HotkeyCapabilities.Pressed, editor.Detection!.CapabilityId);
+        var actions = new CapabilityPickerState(CapabilityPickerState.Candidates(snapshot, editor, TaskCapabilityKind.Action), null);
+        foreach (var query in new[] { "按键映射", "鼠标后退", "鼠标前进" })
+        {
+            actions.Filter("输入模拟", query);
+            Assert.Same(HotkeyCapabilities.Action, Assert.Single(actions.Visible));
+        }
+    }
+
     private static readonly TaskCapability State = new("synthetic.state", 1, TaskCapabilityKind.Detection, "程序", "窗口状态", "Known Window State",
         [new("value", "状态", TaskFieldKind.Text, true, "", "default", 32, [])], "", "", IsStateCondition: true);
     private static readonly TaskCapability Other = State with { Id = "synthetic.other", Category = "电源", Name = "供电状态", Description = "Known Power State" };

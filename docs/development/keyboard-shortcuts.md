@@ -36,7 +36,7 @@ UI 可完全退出，快捷键仍由 Session Agent 监听。同目录 UI 存在�
 
 `HotkeyRegistrationHub` 在唯一 WindowsGlobalHotkeys 线程引用计数共享同组合；设置功能与多个规则可各自收到通知，暂停/删除/停止最后使用者才 UnregisterHotKey。没有 timer、轮询、键盘 hook 或键入内容记录。Observe 首先发布计数零基线，新 WM_HOTKEY 增加事件计数；占用导致 Unknown 和原因，不拆掉其他资源的有效订阅。Engine 的独立 Event 条件处理新计数，初始/重连不回放，动作/延迟忙时不积压，动作结束消费事件并释放候选；只支持根 Event + Command，暂不支持 Event 与 AND/OR/Desired 混合。
 
-模拟动作在该消息线程一次性读取当前修饰键和目标按键状态；临时松开已有修饰键、按序发送完整 down/up、恢复原修饰键，右 Ctrl/Alt 及导航键包含扩展标志。所有输入构成一次 SendInput 包，keyboard.send 的能力级 single-flight 防止包交错，不阻塞其他能力；部分发送失败只补偿已注入按键，不重试整条命令。拒绝当前已按住的主键以及 Axiom 当前登记组合，避免自触发循环/误开关 UI。只作用于执行时的前台窗口，不切焦点；结果确认输入提交而非目标软件功能。系统/UIPI/软件限制不绕过。
+模拟动作在该消息线程一次性读取当前修饰键和目标按键状态；临时松开已有修饰键、按序发送完整 down/up、恢复原修饰键，右 Ctrl/Alt 及导航键包含扩展标志。所有输入构成一次 SendInput 包，keyboard.send 的能力级 single-flight 防止包交错，不阻塞其他能力；部分发送失败只补偿已注入按键，不重试整条命令。拒绝当前已按住的主键以及 Axiom 当前登记组合，避免自触发循环/误开关 UI。键盘输入发往执行时的前台窗口，不切焦点。发送序列还支持独立步骤“鼠标后退”和“鼠标前进”，对应 XBUTTON1 和 XBUTTON2 的按下与松开，由指针位置和鼠标捕获决定接收窗口。侧键不能作为检测键；结果确认输入提交而非目标软件功能。系统/UIPI/软件限制不绕过。
 
 真实重复按键、不同触发组合、左右修饰键、共享触发执行程序、零 UI 工作及暂停释放已验；见 0027 验收（本机历史记录）。API 依据：[RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)、[SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)。
 

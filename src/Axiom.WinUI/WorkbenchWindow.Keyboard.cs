@@ -6,16 +6,28 @@ namespace Axiom.WinUI;
 
 public sealed partial class WorkbenchWindow
 {
+    private StackPanel MouseSideButtons(Action<string> append)
+    {
+        var row = Row(8);
+        foreach (var side in new[] { HotkeyCapabilities.MouseBack, HotkeyCapabilities.MouseForward })
+        {
+            var button = Action("追加" + side);
+            button.Click += (_, _) => append(side);
+            row.Children.Add(button);
+        }
+        return row;
+    }
+
     private UIElement BuildHotkeyPicker(string? value, bool detection, Action<string> changed)
     {
         string Summary(string? input)
         {
             var parts = (input ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            return parts.Length == 0 ? "尚未添加组合键" : string.Join("　·　", parts.Take(3)) + (parts.Length > 3 ? $"　等 {parts.Length} 个" : "");
+            return parts.Length == 0 ? (detection ? "尚未添加触发键" : "尚未添加发送步骤") : string.Join("　·　", parts.Take(3)) + (parts.Length > 3 ? $"　等 {parts.Length} 个" : "");
         }
         var panel = Column(10); var summary = Text(Summary(value), 13);
         panel.Children.Add(summary);
-        var edit = Action(detection ? "设置触发快捷键…" : "设置发送组合键…"); panel.Children.Add(edit);
+        var edit = Action(detection ? "设置触发快捷键…" : "设置发送序列…"); panel.Children.Add(edit);
         edit.Click += async (_, _) =>
         {
             var draft = (value ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
@@ -26,9 +38,11 @@ public sealed partial class WorkbenchWindow
             body.Children.Add(modifiers);
             var key = new ComboBox { Header = "按键", ItemsSource = HotkeyCapabilities.Keys, SelectedItem = "A", HorizontalAlignment = HorizontalAlignment.Stretch };
             body.Children.Add(key);
-            var add = Action("添加组合键"); body.Children.Add(add);
-            var list = Column(8); body.Children.Add(new ScrollViewer { Content = list, MaxHeight = 190, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-            var error = Text("", 12, Amber); body.Children.Add(error);
+            var add = Action("添加按键"); body.Children.Add(add);
+            var error = Text("", 12, Amber); var list = Column(8);
+            if (!detection) body.Children.Add(MouseSideButtons(Add));
+            body.Children.Add(new ScrollViewer { Content = list, MaxHeight = 190, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+            body.Children.Add(error);
             void RenderDraft()
             {
                 list.Children.Clear();
@@ -43,7 +57,7 @@ public sealed partial class WorkbenchWindow
                     }
                     var remove = Action("移除"); remove.Click += (_, _) => { draft.RemoveAt(index); RenderDraft(); }; row.Children.Add(remove); list.Children.Add(row);
                 }
-                if (draft.Count == 0) list.Children.Add(Text("添加一个或多个组合键。", 12, Muted));
+                if (draft.Count == 0) list.Children.Add(Text(detection ? "请选择触发键。" : "添加按键或鼠标侧键。", 12, Muted));
             }
             void Add(string input)
             {
@@ -61,12 +75,12 @@ public sealed partial class WorkbenchWindow
                     (shift.IsChecked == true ? ShortcutModifiers.Shift : 0) | (win.IsChecked == true ? ShortcutModifiers.Windows : 0);
                 if (key.SelectedItem is string selected) Add(new ShortcutChord(flags, selected).ToString());
             };
-            var bulk = Column(10); var input = new TextBox { Header = "组合键（每行一个）", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxLength = 1024, MinHeight = 90, PlaceholderText = "Ctrl + Alt + K\nCtrl + Shift + S" };
+            var bulk = Column(10); var input = new TextBox { Header = detection ? "触发键（每行一个）" : "发送序列（每行一步）", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxLength = 1024, MinHeight = 90, PlaceholderText = detection ? "F8\nCtrl + Shift + S" : "鼠标后退\nCtrl + L" };
             var addBulk = Action("加入名单"); addBulk.Click += (_, _) => { Add(input.Text); };
-            bulk.Children.Add(input); bulk.Children.Add(addBulk); body.Children.Add(new Expander { Header = "批量输入组合键…", Content = bulk });
-            body.Children.Add(Text(detection ? "任意一个组合都能触发。也可以只选一个键。全局占用所选输入，按住不重复。" : "按列表顺序发送到当前前台窗口，可重复添加同一个组合。", 12, Muted));
+            bulk.Children.Add(input); bulk.Children.Add(addBulk); body.Children.Add(new Expander { Header = "批量输入…", Content = bulk });
+            body.Children.Add(Text(detection ? "任意一个组合都能触发。也可以只选一个键。全局占用所选输入，按住不重复。" : "按列表顺序发送，可重复添加。鼠标侧键按当前指针位置和捕获状态分发。", 12, Muted));
             RenderDraft();
-            var dialog = new ContentDialog { Title = detection ? "触发快捷键" : "发送组合键", Content = new ScrollViewer { Content = body, MaxHeight = 480 },
+            var dialog = new ContentDialog { Title = detection ? "触发快捷键" : "发送序列", Content = new ScrollViewer { Content = body, MaxHeight = 480 },
                 PrimaryButtonText = "确认名单", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary, XamlRoot = shell.XamlRoot };
             dialog.PrimaryButtonClick += (_, args) =>
             {

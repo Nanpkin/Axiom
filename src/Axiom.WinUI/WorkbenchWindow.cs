@@ -223,7 +223,7 @@ public sealed partial class WorkbenchWindow : Window
     {
         var program = category is "程序" or "窗口" or "系统" or "Axiom";
         var glyph = category switch { "显示" => "\uE7F4", "程序" => "\uE756", "窗口" => "\uE737", "声音" or "音频" => "\uE767",
-            "键盘" => "\uE765", "时间" => "\uE787", "网络" => "\uE774", "电源" => "\uE7E8", "文件夹" => "\uE8B7", _ => "\uE945" };
+            "键盘" or "输入模拟" => "\uE765", "时间" => "\uE787", "网络" => "\uE774", "电源" => "\uE7E8", "文件夹" => "\uE8B7", _ => "\uE945" };
         return new Border { Width = size, Height = size, CornerRadius = new CornerRadius(10),
             Background = program ? BlueSoft : Soft, VerticalAlignment = VerticalAlignment.Center,
             Child = new FontIcon { Glyph = glyph, FontSize = 17, Foreground = program ? Blue : Accent } };
