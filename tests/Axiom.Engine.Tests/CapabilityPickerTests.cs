@@ -26,6 +26,22 @@ public sealed class CapabilityPickerTests
         }
     }
 
+    [Fact]
+    public void SunshineSelectionOffersInputInTheProductionActionPicker()
+    {
+        var plugins = BuiltInAutomationPlugins.Create();
+        var snapshot = Snapshot([.. plugins.SelectMany(p => p.Detections).Select(d => d.Descriptor),
+            .. plugins.SelectMany(p => p.Actions).Select(a => a.Descriptor)]) with
+            { Combinations = [.. plugins.SelectMany(p => p.Combinations)] };
+        var editor = new TaskEditorState();
+        editor.Select(snapshot.Capabilities.Single(c => c.Id == SunshineCapabilities.State), snapshot.Combinations);
+        var actions = new CapabilityPickerState(CapabilityPickerState.Candidates(snapshot, editor, TaskCapabilityKind.Action), null);
+        Assert.Contains("输入模拟", actions.Categories);
+        actions.Filter("输入模拟", "鼠标后退");
+        editor.Select(Assert.Single(actions.Visible), snapshot.Combinations);
+        Assert.Equal(HotkeyCapabilities.Send, editor.Action!.CapabilityId);
+    }
+
     private static readonly TaskCapability State = new("synthetic.state", 1, TaskCapabilityKind.Detection, "程序", "窗口状态", "Known Window State",
         [new("value", "状态", TaskFieldKind.Text, true, "", "default", 32, [])], "", "", IsStateCondition: true);
     private static readonly TaskCapability Other = State with { Id = "synthetic.other", Category = "电源", Name = "供电状态", Description = "Known Power State" };

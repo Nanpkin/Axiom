@@ -11,7 +11,7 @@ public sealed class SunshinePlugin : IAutomationPlugin
     public IEnumerable<ITaskDetectionCompiler> Detections => [new SunshineTaskDetection()];
     public IEnumerable<ITaskActionCompiler> Actions => [];
     public ImmutableArray<TaskCombination> Combinations => [.. new[] { NotificationCapabilities.Show, SystemSoundCapabilities.Sound,
-        KeepAwakeCapabilities.Hold, TrayCapabilities.Hide, TrayCapabilities.Show, "program.start", "program.close",
+        HotkeyCapabilities.Send, KeepAwakeCapabilities.Hold, TrayCapabilities.Hide, TrayCapabilities.Show, "program.start", "program.close",
         BuiltInBrightnessCapabilities.Set, HardwareBrightnessCapabilities.Set, BuiltInBrightnessRestoreCapabilities.Set, HardwareBrightnessRestoreCapabilities.Set }
         .Select(action => new TaskCombination(SunshineCapabilities.State, action))];
     public IEnumerable<CapabilityBinding> Bindings => [new(new(SunshineCapabilities.State, new("axiom.bool", 1), new("axiom.bool", 1),
