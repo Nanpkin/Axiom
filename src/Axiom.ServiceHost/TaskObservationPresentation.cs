@@ -41,6 +41,7 @@ internal static class TaskObservationPresentation
             _ when observation.Quality != StateQuality.Known => reason ?? "状态未知",
             WindowOnceCapabilities.Due => reason ?? "等待选定时段，成功后本时段不再重复。",
             OnceTimeCapabilities.Due => reason ?? "等待指定日期和时刻",
+            HotkeyCapabilities.Pressed when reason == HotkeyCapabilities.WaitingForStream => reason,
             HotkeyCapabilities.Pressed => "等待快捷键",
             _ when observation.Value?.Number is not null => "等待下一次事件",
             AxiomStartupPlugin.CapabilityId => on ? "已触发启动条件" : "等待下次启动",

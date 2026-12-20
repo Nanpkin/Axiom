@@ -29,7 +29,7 @@ public sealed class HotkeyTaskDetection : ITaskDetectionCompiler
     public RuleCondition Compile(TaskInvocation config, ResourceScope scope)
     {
         AutomationTaskCompiler.ValidateInvocation(config, Descriptor);
-        return RuleCondition.Event(new(HotkeyCapabilities.Pressed, HotkeyCapabilities.ResourceId(HotkeyCapabilities.Validate(config)), scope), new("axiom.event-count", 1));
+        return RuleCondition.Event(new(HotkeyCapabilities.Pressed, HotkeyCapabilities.DetectionResource(config), scope), new("axiom.event-count", 1));
     }
 }
 public sealed class SendKeysTaskAction : ITaskActionCompiler

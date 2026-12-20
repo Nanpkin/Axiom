@@ -36,6 +36,8 @@
     <Compile Include="../../src/Axiom.SessionAgent/EndpointMuteCapabilityProvider.cs" Link="EndpointMuteCapabilityProvider.cs" />
     <Compile Include="../../src/Axiom.SessionAgent/FileArrivalCapabilityProvider.cs" Link="FileArrivalCapabilityProvider.cs" />
     <Compile Include="../../src/Axiom.SessionAgent/ForegroundScreenCoverCapabilityProvider.cs" Link="ForegroundScreenCoverCapabilityProvider.cs" />
+    <Compile Include="../../src/Axiom.SessionAgent/SunshineStreamMonitor.cs" Link="SunshineStreamMonitor.cs" />
+    <Compile Include="../../src/Axiom.SessionAgent/RuleHotkey.cs" Link="RuleHotkey.cs" />
     <Compile Include="../../src/Axiom.SessionAgent/HotkeyRegistrationHub.cs" Link="HotkeyRegistrationHub.cs" />
     <Compile Include="../../src/Axiom.SessionAgent/InternetConnectivityCapabilityProvider.cs" Link="InternetConnectivityCapabilityProvider.cs" />
     <Compile Include="../../src/Axiom.SessionAgent/KeepAwakeCapabilityProvider.cs" Link="KeepAwakeCapabilityProvider.cs" />

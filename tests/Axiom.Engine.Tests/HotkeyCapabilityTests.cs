@@ -73,6 +73,48 @@ public sealed class HotkeyCapabilityTests
         f.Engine.Update(other, 1, Other(1)); var call = await executor.NextAsync(); Assert.False(call.Command!.Arguments.Boolean);
         call.Complete(); await f.Engine.WaitForIdleAsync(); Assert.Equal(2, executor.Count);
     }
+    [Fact]
+    public void StreamOnlyHotkeysReleaseOnDisconnectAndUnknownWithoutReplayingPresses()
+    {
+        var native = new Native();
+        var hub = new HotkeyRegistrationHub(native);
+        var presses = new List<ProviderUpdate>();
+        var bindings = new[] { "Alt+X", "Alt+C" }.Select(keys =>
+        {
+            var original = new TaskInvocation(HotkeyCapabilities.Pressed, 1, ImmutableDictionary<string,string>.Empty.Add("chords", keys));
+            var scoped = original with { Parameters = original.Parameters.Add(HotkeyCapabilities.StreamOnly, "true") };
+            Assert.NotEqual(HotkeyCapabilities.DetectionResource(original), HotkeyCapabilities.DetectionResource(scoped));
+            return new RuleHotkey(hub, new(HotkeyCapabilities.Pressed, HotkeyCapabilities.DetectionResource(scoped)), presses.Add);
+        }).ToArray();
+        foreach (var binding in bindings) Assert.Equal(HotkeyCapabilities.WaitingForStream, binding.ApplyStream(false).Reason);
+        Assert.Empty(native.Active);
+        foreach (var binding in bindings) binding.ApplyStream(true);
+        Assert.Equal(2, native.Active.Count);
+        foreach (var id in native.Active.Keys) hub.Press(id);
+        Assert.Equal(2, presses.Count);
+        foreach (var binding in bindings) Assert.Equal(StateQuality.Unknown, binding.ApplyStream(null).Quality);
+        Assert.Empty(native.Active);
+        foreach (var binding in bindings) Assert.Equal(1m, binding.ApplyStream(true).Number);
+        foreach (var binding in bindings) binding.ApplyStream(false);
+        Assert.Empty(native.Active);
+        Assert.Equal(2, presses.Count);
+    }
+
+    [Fact]
+    public void StreamEventsIgnorePreviousProcessAndWaitForLastClient()
+    {
+        var monitor = new SunshineStreamMonitor();
+        var start = new DateTime(2026, 1, 1);
+        monitor.Accept("[2025-12-31 23:59:59.000]: Info: CLIENT CONNECTED", start);
+        Assert.False(monitor.Connected);
+        monitor.Accept("[2026-01-01 00:00:01.000]: Info: CLIENT CONNECTED", start);
+        monitor.Accept("[2026-01-01 00:00:02.000]: Info: CLIENT CONNECTED", start);
+        monitor.Accept("[2026-01-01 00:00:03.000]: Info: CLIENT DISCONNECTED", start);
+        Assert.True(monitor.Connected);
+        monitor.Accept("[2026-01-01 00:00:04.000]: Info: CLIENT DISCONNECTED", start);
+        Assert.False(monitor.Connected);
+    }
+
     private sealed class Native : IShortcutNative
     {
         internal readonly Dictionary<int, ShortcutChord> Active = [];

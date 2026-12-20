@@ -6,6 +6,10 @@ namespace Axiom.Contracts;
 
 public static class HotkeyCapabilities
 {
+    public const string StreamOnly = "sunshineOnly";
+    public const string StreamLabel = "仅 Sunshine 串流已连接时启用";
+    public const string WaitingForStream = "等待 Sunshine 串流连接";
+    public const string StreamPrefix = "Sunshine 串流中 · ";
     public const string Pressed = "keyboard.hotkey";
     public const string Send = "keyboard.send";
     public const string MouseBack = "鼠标后退";
@@ -21,7 +25,8 @@ public static class HotkeyCapabilities
         .. Enumerable.Range(0, 10).Select(i => "Num" + i), .. AdditionalKeys.Keys];
     public static TaskCapability Detection { get; } = new(Pressed, 1, TaskCapabilityKind.Detection, "键盘", "按下单键或组合键",
         "按下任一全局快捷键时触发，可用于按键映射或执行其他动作。",
-        [new("chords", "触发快捷键", TaskFieldKind.HotkeyList, true, "可选单键或组合键。启用后全局占用所选输入；系统保留或已占用的键可能无法登记。", null, 1024, [])],
+        [new("chords", "触发快捷键", TaskFieldKind.HotkeyList, true, "可选单键或组合键。监听时占用所选输入；系统保留或已占用的键可能无法登记。", null, 1024, []),
+         new(StreamOnly, StreamLabel, TaskFieldKind.Boolean, false, "未连接或状态未知时释放快捷键。", "false", 5, [])],
         "每次按下触发一次，按住不重复。窗口关闭后继续监听，暂停后释放不再需要的组合。",
         "重新连接不补发旧按键；动作忙时的新按键不排队重放。多组合中任意一个都能触发。");
     public static TaskCapability Action { get; } = new(Send, 1, TaskCapabilityKind.Action, "输入模拟", "发送按键或鼠标侧键",
@@ -63,6 +68,8 @@ public static class HotkeyCapabilities
         if (config.CapabilityId is not (Pressed or Send)) throw new ArgumentException("键盘能力无效。");
         var descriptor = config.CapabilityId == Pressed ? Detection : Action;
         if (config.SchemaVersion != 1 || config.Parameters.Keys.Any(k => !descriptor.Fields.Any(f => f.Id == k))) throw new ArgumentException("键盘能力参数无效。");
+        if (config.Parameters.TryGetValue(StreamOnly, out var only) && only is not ("true" or "false"))
+            throw new ArgumentException("串流限制参数无效。");
         if (config.CapabilityId == Send) Delay(config);
         config.Parameters.TryGetValue("chords", out var text);
         var chords = ParseList(text, config.CapabilityId == Pressed);
@@ -70,6 +77,9 @@ public static class HotkeyCapabilities
             throw new ArgumentException("发送序列过长，请减少发送步骤或重复次数。");
         return chords;
     }
+    public static bool RequiresStream(TaskInvocation detection) => detection.Parameters.GetValueOrDefault(StreamOnly) == "true";
+    public static string DetectionResource(TaskInvocation detection) =>
+        (RequiresStream(detection) ? StreamPrefix : "") + ResourceId(Validate(detection));
     public static string ResourceId(IEnumerable<ShortcutChord> chords) => string.Join("\n", chords.Select(c => c.ToString()).Distinct().Order(StringComparer.Ordinal));
     public static uint Modifiers(ShortcutChord chord) => (chord.Modifiers.HasFlag(ShortcutModifiers.Control) ? 2u : 0) |
         (chord.Modifiers.HasFlag(ShortcutModifiers.Alt) ? 1u : 0) | (chord.Modifiers.HasFlag(ShortcutModifiers.Shift) ? 4u : 0) | (chord.Modifiers.HasFlag(ShortcutModifiers.Windows) ? 8u : 0);

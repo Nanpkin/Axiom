@@ -10,33 +10,33 @@ internal sealed class KeyboardCapabilityProvider(ShortcutAgent shortcuts) : ISes
     public async Task ObserveAsync(ProviderResource[] resources, Action<ProviderUpdate> publish, CancellationToken token)
     {
         if (resources.Any(r => r.CapabilityId != HotkeyCapabilities.Pressed)) throw new ArgumentException("键盘检测资源无效。");
-        var owners = new List<string>();
+        var bindings = resources.Select(r => new RuleHotkey(shortcuts.Hotkeys, r, publish)).ToArray();
+        var scoped = bindings.Where(b => b.StreamOnly).ToArray();
         try
         {
             await shortcuts.OnMessageThreadAsync(() =>
             {
-                var samples = new List<ProviderSample>();
-                foreach (var resource in resources)
-                {
-                    var chords = HotkeyCapabilities.ParseList(resource.ResourceId, true);
-                    decimal counter = 0; var allocated = new List<string>(); var success = true;
-                    foreach (var chord in chords)
-                    {
-                        var owner = "rule:" + Guid.NewGuid().ToString("N");
-                        if (!shortcuts.Hotkeys.Register(owner, chord, () => publish(new(false,
-                            [new(resource, StateQuality.Known, "axiom.event-count", 1, Number: ++counter, Reason: chord.ToString())])))) { success = false; break; }
-                        allocated.Add(owner);
-                    }
-                    if (!success) foreach (var owner in allocated) shortcuts.Hotkeys.Release(owner);
-                    else owners.AddRange(allocated);
-                    samples.Add(new(resource, success ? StateQuality.Known : StateQuality.Unknown, "axiom.event-count", 1,
-                        Number: success ? 0 : null, Reason: success ? null : "快捷键已被其他程序或 Windows 占用；请更换组合，或暂停后重新启用重试。"));
-                }
-                publish(new(true, [.. samples])); return true;
+                publish(new(true, [.. bindings.Select(b => b.SetActive(!b.StreamOnly, "正在确认 Sunshine 串流状态。"))]));
+                return true;
             });
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            if (scoped.Length == 0) await Task.Delay(Timeout.Infinite, token);
+            else await SunshineStreamMonitor.ObserveAsync(connected =>
+                shortcuts.OnMessageThreadAsync(() =>
+                {
+                    if (token.IsCancellationRequested) return false;
+                    // A change in registration is a new baseline, never a press.
+                    publish(new(true, [.. scoped.Select(b => b.ApplyStream(connected))]));
+                    return true;
+                }), token);
         }
-        finally { await shortcuts.OnMessageThreadAsync(() => { foreach (var owner in owners) shortcuts.Hotkeys.Release(owner); return true; }); }
+        finally
+        {
+            await shortcuts.OnMessageThreadAsync(() =>
+            {
+                foreach (var binding in bindings) binding.Release();
+                return true;
+            });
+        }
     }
     public async Task<(OutcomeStatus Status, string Reason)> InvokeAsync(TaskInvocation config, CancellationToken token)
     {
