@@ -28,7 +28,8 @@ public sealed record AutomationMessage(int Version, string Type, string RequestI
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ActivityRecord? ActivityDetail = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DetectionAvailable = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SnapshotBytes = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConfigurationTransfer? Configuration = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConfigurationTransfer? Configuration = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OutputDeviceChoice[]? OutputDevices = null);
 
 public sealed record LoginStartupStatus(bool Registered, bool CurrentLocation, bool LauncherAvailable, string? Error = null);
 
@@ -43,6 +44,7 @@ public static class AutomationProtocol
         TypeInfoResolver = AutomationJson.CreateResolver(), Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
     public static void ValidateRequest(AutomationMessage request, DateTimeOffset now, bool shortcutAgent = false)
     {
+        if (request.OutputDevices is not null) throw new InvalidDataException("输出设备列表只用于后台回执。");
         if (request.Type is "export-configuration" or "preview-configuration")
         {
             if (shortcutAgent || (request.Type == "export-configuration" ? request.Configuration is not null :
@@ -130,7 +132,7 @@ public static class AutomationProtocol
             "read-tray-tool" => request.Task is null && request.Id is null && request.ExpectedVersion is null && request.StartupEnabled is null && request.Shortcut is null && request.SteamSettings is null && request.Group is null && request.RefreshSteam is null && request.SteamOffset is null && request.SteamScanId is null && request.ActivityBeforeId is null && request.ActivityPageSize is null,
             "save-tray-tool" => request.TraySettings is not null && request.Task is null && request.Id is null && request.ExpectedVersion is null && request.StartupEnabled is null && request.Shortcut is null && request.SteamSettings is null && request.Group is null && request.RefreshSteam is null && request.SteamOffset is null && request.SteamScanId is null && request.ActivityBeforeId is null && request.ActivityPageSize is null,
             "run-tray-tool" => request.ExpectedVersion > 0 && request.Task is null && request.Id is null && request.StartupEnabled is null && request.Shortcut is null && request.SteamSettings is null && request.Group is null && request.RefreshSteam is null && request.SteamOffset is null && request.SteamScanId is null && request.ActivityBeforeId is null && request.ActivityPageSize is null,
-            "read-tray" or "read-steam-tool" or "refresh-steam-tool" => request.Task is null && request.Id is null && request.ExpectedVersion is null && request.StartupEnabled is null && request.Shortcut is null,
+            "read-output-devices" or "read-tray" or "read-steam-tool" or "refresh-steam-tool" => request.Task is null && request.Id is null && request.ExpectedVersion is null && request.StartupEnabled is null && request.Shortcut is null,
             "save-steam-settings" => request.SteamSettings is not null && request.Task is null && request.Id is null && request.ExpectedVersion is null && request.StartupEnabled is null && request.Shortcut is null,
             "read-groups" or "scan-steam" => request.Task is null && request.Id is null && request.ExpectedVersion is null && request.StartupEnabled is null,
             "save-group" => request.Group is not null && request.Task is null && request.Id is null && request.ExpectedVersion is null && request.StartupEnabled is null,
