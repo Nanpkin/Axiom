@@ -7,27 +7,8 @@ namespace Axiom.ServiceHost;
 internal sealed class GameHdrPipeServer(GameHdrRuntime runtime, string sid, CancellationTokenSource exit)
 {
     private CancellationToken stopping => exit.Token;
-    private readonly HashSet<Task> clients = [];
-    private readonly object gate = new();
-
-    public async Task RunAsync()
-    {
-        while (!stopping.IsCancellationRequested)
-        {
-            var pipe = LocalPipeFactory.Create(GameHdrProtocol.HostPipe(sid), sid);
-            try { await pipe.WaitForConnectionAsync(stopping); }
-            catch (OperationCanceledException) { pipe.Dispose(); break; }
-            lock (gate)
-            {
-                clients.RemoveWhere(x => x.IsCompleted);
-                if (clients.Count >= 8) { pipe.Dispose(); continue; }
-                clients.Add(Task.Run(() => HandleAsync(pipe)));
-            }
-        }
-        Task[] pending;
-        lock (gate) pending = [.. clients];
-        await Task.WhenAll(pending);
-    }
+    public Task RunAsync() => LocalPipeFactory.ListenAsync(GameHdrProtocol.HostPipe(sid), sid, stopping,
+        pipe => Task.Run(() => HandleAsync(pipe)));
 
     private async Task HandleAsync(NamedPipeServerStream pipe)
     {

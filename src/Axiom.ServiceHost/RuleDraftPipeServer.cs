@@ -7,27 +7,8 @@ namespace Axiom.ServiceHost;
 
 internal sealed class RuleDraftPipeServer(EngineHost engine, string ownerSid, CancellationToken stopping)
 {
-    private readonly HashSet<Task> clients = [];
-    private readonly object clientGate = new();
-
-    internal async Task RunAsync()
-    {
-        while (!stopping.IsCancellationRequested)
-        {
-            var pipe = LocalPipeFactory.Create(RuleDraftProtocol.PipeName(ownerSid), ownerSid);
-            try { await pipe.WaitForConnectionAsync(stopping).ConfigureAwait(false); }
-            catch (OperationCanceledException) { pipe.Dispose(); break; }
-            lock (clientGate)
-            {
-                clients.RemoveWhere(task => task.IsCompleted);
-                if (clients.Count >= 8) { pipe.Dispose(); continue; }
-                clients.Add(Task.Run(() => HandleAsync(pipe)));
-            }
-        }
-        Task[] remaining;
-        lock (clientGate) remaining = [.. clients];
-        await Task.WhenAll(remaining).ConfigureAwait(false);
-    }
+    internal Task RunAsync() => LocalPipeFactory.ListenAsync(RuleDraftProtocol.PipeName(ownerSid), ownerSid, stopping,
+        pipe => Task.Run(() => HandleAsync(pipe)));
 
     private async Task HandleAsync(NamedPipeServerStream pipe)
     {

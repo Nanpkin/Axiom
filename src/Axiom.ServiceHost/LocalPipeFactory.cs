@@ -6,8 +6,27 @@ namespace Axiom.ServiceHost;
 
 internal static class LocalPipeFactory
 {
-    internal const int AutomationMaximumClients = 8;
-    internal const uint AutomationMaximumInstances = AutomationMaximumClients + 1;
+    private const int MaximumClients = 8;
+    // Reserve a native instance for the next accept even when all client slots
+    // are occupied. Otherwise CreateNamedPipe fails before we can reject overflow.
+    internal static async Task ListenAsync(string name, string sid, CancellationToken stopping,
+        Func<NamedPipeServerStream, Task> handle)
+    {
+        var clients = new HashSet<Task>();
+        while (!stopping.IsCancellationRequested)
+        {
+            var pipe = Create(name, sid, MaximumClients + 1);
+            try { await pipe.WaitForConnectionAsync(stopping).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested) { pipe.Dispose(); break; }
+            catch { pipe.Dispose(); throw; }
+            clients.RemoveWhere(task => task.IsCompleted);
+            if (clients.Count >= MaximumClients || stopping.IsCancellationRequested) { pipe.Dispose(); continue; }
+            // The handler owns the stream, including a pending restore confirmation.
+            clients.Add(handle(pipe));
+        }
+        await Task.WhenAll(clients).ConfigureAwait(false);
+    }
+
     // Explicitly rejects remote clients. The DACL grants only SYSTEM and the launch user's SID.
     internal static NamedPipeServerStream Create(string name, string sid, uint maximumInstances = 8)
     {

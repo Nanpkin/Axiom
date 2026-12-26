@@ -12,22 +12,8 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
     IAutomationRuntimeLifetime lifetime, string sid, CancellationTokenSource exit, LoginStartupRegistration startup, ShortcutCoordinator shortcuts,
     EngineHost engine, WorkbenchUtilities utilities, UsageObservationController usage, ConfigurationSession configuration)
 {
-    private const int MaximumClients = LocalPipeFactory.AutomationMaximumClients;
     private readonly AutomationTaskRouter router = new(backends);
-    private readonly HashSet<Task> clients = [];
-    public async Task RunAsync()
-    {
-        while (!exit.IsCancellationRequested)
-        {
-            var pipe = LocalPipeFactory.Create(AutomationProtocol.PipeName(sid), sid, LocalPipeFactory.AutomationMaximumInstances);
-            try { await pipe.WaitForConnectionAsync(exit.Token); }
-            catch (OperationCanceledException) { pipe.Dispose(); break; }
-            clients.RemoveWhere(t => t.IsCompleted);
-            if (clients.Count >= MaximumClients) { pipe.Dispose(); continue; }
-            clients.Add(HandleAsync(pipe));
-        }
-        await Task.WhenAll(clients);
-    }
+    public Task RunAsync() => LocalPipeFactory.ListenAsync(AutomationProtocol.PipeName(sid), sid, exit.Token, HandleAsync);
     private async Task<AutomationSnapshot> ReadAsync(CancellationToken token)
     {
         var snapshots = new List<AutomationSnapshot>();

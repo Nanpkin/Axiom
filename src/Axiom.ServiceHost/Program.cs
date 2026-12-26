@@ -193,30 +193,8 @@ internal sealed class ObservationCoordinator(EngineHost engine, ServiceStatusObs
 
 internal sealed class PipeServer(EngineHost engine, ObservationCoordinator coordinator, string sid, CancellationToken stopping)
 {
-    private readonly HashSet<Task> clients = [];
-    private readonly object clientGate = new();
-    private readonly string pipeName = ServiceStatusProtocol.PipeName(sid);
-
-    public async Task RunAsync()
-    {
-        while (!stopping.IsCancellationRequested)
-        {
-            var server = LocalPipeFactory.Create(pipeName, sid);
-            try { await server.WaitForConnectionAsync(stopping).ConfigureAwait(false); }
-            catch (OperationCanceledException) { server.Dispose(); break; }
-            lock (clientGate)
-            {
-                clients.RemoveWhere(task => task.IsCompleted);
-                if (clients.Count >= 8) { server.Dispose(); continue; }
-                // Ownership moves to the connection task; it disposes the stream.
-                var connection = Task.Run(() => HandleAsync(server));
-                clients.Add(connection);
-            }
-        }
-        Task[] remaining;
-        lock (clientGate) remaining = [.. clients];
-        await Task.WhenAll(remaining).ConfigureAwait(false);
-    }
+    public Task RunAsync() => LocalPipeFactory.ListenAsync(ServiceStatusProtocol.PipeName(sid), sid, stopping,
+        pipe => Task.Run(() => HandleAsync(pipe)));
 
     private async Task HandleAsync(NamedPipeServerStream pipe)
     {
