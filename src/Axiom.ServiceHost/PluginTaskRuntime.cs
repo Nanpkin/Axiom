@@ -281,6 +281,20 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
         watchCancel = new(); watcher = WatchAsync(resources, watchCancel.Token);
     }
     private NamedPipeClientStream Client() => LocalUserPipe.Create(ProviderProtocol.PipeName(sid));
+    internal static async Task<ProviderMessage> ReadInitialObservationAsync(Stream pipe, TimeSpan timeout, CancellationToken token)
+    {
+        // Allow the agent's 30s startup budget plus cleanup and error delivery. Quiet streams have no idle timeout.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            var response = await ProviderProtocol.ReadAsync(pipe, deadline.Token);
+            if (response.Type == "update") throw new InvalidDataException("检测更新缺少初始快照。");
+            return response;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { throw new TimeoutException("等待会话程序初始检测快照超时。"); }
+    }
     private async Task WatchAsync(ResourceKey[] held, CancellationToken token)
     {
         var keys = held.Where(k => bindings[k.CapabilityId].Descriptor.Observe && bindings[k.CapabilityId].Descriptor.Location == ExecutionLocation.SessionAgent).ToArray();
@@ -314,7 +328,8 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                     RequiredCapabilities: held.Where(k => bindings[k.CapabilityId].Descriptor.Location == ExecutionLocation.SessionAgent).Select(k => k.CapabilityId).Distinct().ToArray()), token);
                 while (!token.IsCancellationRequested)
                 {
-                    var response = await ProviderProtocol.ReadAsync(pipe, token);
+                    var response = expected == 0 ? await ReadInitialObservationAsync(pipe, TimeSpan.FromSeconds(40), token)
+                        : await ProviderProtocol.ReadAsync(pipe, token);
                     if (response.Type == "result") throw new InvalidDataException(response.Reason ?? "Provider 订阅失败。");
                     if (response.Version != 1 || response.RequestId != id || response.Sequence != expected++ || response.Samples is not { } samples ||
                         response.Type is not ("snapshot" or "update")) throw new InvalidDataException("Provider 检测流中断或缺失事件。");

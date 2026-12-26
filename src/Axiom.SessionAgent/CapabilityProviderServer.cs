@@ -151,54 +151,7 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
                         catch (Exception error) when (error is EndOfStreamException or OperationCanceledException) { }
                         return;
                     }
-                    var queue = Channel.CreateBounded<(ISessionCapabilityProvider Provider, ProviderUpdate Update)>(256);
-                    // Overflow aborts the subscription; host treats disconnect as Unknown and reacquires a baseline.
-                    var watchers = groups.Select(g => g.Key.ObserveAsync(g.ToArray(), update =>
-                    { if (!queue.Writer.TryWrite((g.Key, update))) lifetime.Cancel(); }, lifetime.Token)).ToArray();
-                    var pending = groups.Select(g => g.Key).ToHashSet(); var initial = new List<ProviderSample>();
-                    var watcherEnded = Task.WhenAny(watchers);
-                    var buffered = new List<ProviderUpdate>();
-                    var latest = new Dictionary<ProviderResource, ProviderSample>();
-                    var disconnected = ProviderProtocol.ReadAsync(pipe, lifetime.Token);
-                    long sequence = 0;
-                    try
-                    {
-                        while (!lifetime.IsCancellationRequested)
-                        {
-                            var next = queue.Reader.ReadAsync(lifetime.Token).AsTask();
-                            if (await Task.WhenAny(next, disconnected, watcherEnded) != next) break;
-                            var item = await next;
-                            if (pending.Count > 0)
-                            {
-                                if (!pending.Contains(item.Provider)) { buffered.Add(item.Update); continue; }
-                                if (!item.Update.Snapshot || !pending.Remove(item.Provider)) throw new InvalidDataException("Provider 缺少初始快照。");
-                                initial.AddRange(item.Update.Samples);
-                                if (pending.Count > 0) continue;
-                                await SendAsync(new(1, "snapshot", request.RequestId, Sequence: sequence++, Samples: [.. initial]));
-                                foreach (var sample in initial) latest[sample.Resource] = sample;
-                                foreach (var update in buffered) await ForwardAsync(update);
-                                buffered.Clear();
-                            }
-                            else await ForwardAsync(item.Update);
-                        }
-                    }
-                    finally
-                    {
-                        lifetime.Cancel();
-                        try { await Task.WhenAll(watchers); } catch (OperationCanceledException) { }
-                        try { await disconnected; } catch (Exception e) when (e is IOException or OperationCanceledException) { }
-                    }
-                    async Task SendAsync(ProviderMessage message)
-                    {
-                        using var write = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); write.CancelAfter(TimeSpan.FromSeconds(5));
-                        await ProviderProtocol.WriteAsync(pipe, message, write.Token);
-                    }
-                    async Task ForwardAsync(ProviderUpdate update)
-                    {
-                        foreach (var sample in update.Samples) latest[sample.Resource] = sample;
-                        if (update.Snapshot) await SendAsync(new(1, "snapshot", request.RequestId, Sequence: sequence++, Samples: [.. latest.Values]));
-                        else foreach (var sample in update.Samples) await SendAsync(new(1, "update", request.RequestId, Sequence: sequence++, Samples: [sample]));
-                    }
+                    await ObserveAsync(pipe, request.RequestId, groups, lifetime.Token, TimeSpan.FromSeconds(30));
                 }
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
@@ -209,6 +162,85 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
                     Status: OutcomeStatus.Failed, Reason: error.Message), write.Token); }
                 catch (Exception e) when (e is IOException or OperationCanceledException or InvalidOperationException) { }
             }
+        }
+    }
+
+    internal const int MaximumUpdates = 256;
+    // Bluetooth discovery may take 15s. Allow 32 full rounds of 128 resources or the equivalent in
+    // individual edges, without reserving that capacity for quiet subscriptions.
+    internal const int MaximumBufferedSamples = 4096;
+    internal static async Task ObserveAsync(Stream pipe, string requestId,
+        IGrouping<ISessionCapabilityProvider, ProviderResource>[] groups, CancellationToken stopping, TimeSpan initialTimeout)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        using var deadline = new CancellationTokenSource(initialTimeout);
+        var failure = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = deadline.Token.Register(() => failure.TrySetResult("等待检测源初始快照超时。"));
+        var queue = Channel.CreateBounded<(ISessionCapabilityProvider Provider, ProviderUpdate Update)>(MaximumUpdates);
+        var watchers = new List<Task>();
+        var pending = groups.Select(g => g.Key).ToHashSet();
+        var initial = new List<ProviderSample>();
+        var buffered = new List<ProviderUpdate>();
+        var bufferedSamples = 0;
+        var latest = new Dictionary<ProviderResource, ProviderSample>();
+        var disconnected = ProviderProtocol.ReadAsync(pipe, lifetime.Token);
+        long sequence = 0;
+        try
+        {
+            foreach (var group in groups)
+            {
+                watchers.Add(group.Key.ObserveAsync(group.ToArray(), update =>
+                {
+                    // Never cancel other providers under a publisher's lock or silently skip an edge.
+                    if (!queue.Writer.TryWrite((group.Key, update))) failure.TrySetResult("检测更新队列已满。");
+                }, lifetime.Token));
+            }
+            var ended = Task.WhenAny(disconnected, Task.WhenAny(watchers), failure.Task);
+            while (!lifetime.IsCancellationRequested)
+            {
+                var next = queue.Reader.ReadAsync(lifetime.Token).AsTask();
+                await Task.WhenAny(ended, next);
+                if (failure.Task.IsCompleted) throw new InvalidDataException(await failure.Task);
+                if (ended.IsCompleted) break;
+                var item = await next;
+                if (pending.Count == 0) { await ForwardAsync(item.Update); continue; }
+                if (!pending.Remove(item.Provider))
+                {
+                    var cost = Math.Max(1, item.Update.Samples.Length);
+                    if (cost > MaximumBufferedSamples - bufferedSamples) throw new InvalidDataException("等待初始快照期间检测更新积压过多。");
+                    bufferedSamples += cost;
+                    buffered.Add(item.Update);
+                    continue;
+                }
+                if (!item.Update.Snapshot) throw new InvalidDataException("Provider 缺少初始快照。");
+                initial.AddRange(item.Update.Samples);
+                if (pending.Count > 0) continue;
+                registration.Dispose();
+                deadline.Dispose();
+                await SendAsync(new(1, "snapshot", requestId, Sequence: sequence++, Samples: [.. initial]));
+                foreach (var sample in initial) latest[sample.Resource] = sample;
+                initial.Clear();
+                foreach (var update in buffered) await ForwardAsync(update);
+                buffered.Clear();
+            }
+        }
+        finally
+        {
+            lifetime.Cancel();
+            try { await disconnected; } catch (Exception e) when (e is IOException or OperationCanceledException) { }
+            finally { try { await Task.WhenAll(watchers); } catch (OperationCanceledException) { } }
+        }
+        async Task SendAsync(ProviderMessage message)
+        {
+            if (failure.Task.IsCompleted) throw new InvalidDataException(await failure.Task);
+            using var write = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); write.CancelAfter(TimeSpan.FromSeconds(5));
+            await ProviderProtocol.WriteAsync(pipe, message, write.Token);
+        }
+        async Task ForwardAsync(ProviderUpdate update)
+        {
+            foreach (var sample in update.Samples) latest[sample.Resource] = sample;
+            if (update.Snapshot) await SendAsync(new(1, "snapshot", requestId, Sequence: sequence++, Samples: [.. latest.Values]));
+            else foreach (var sample in update.Samples) await SendAsync(new(1, "update", requestId, Sequence: sequence++, Samples: [sample]));
         }
     }
 }

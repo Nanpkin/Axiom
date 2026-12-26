@@ -145,7 +145,8 @@ internal sealed partial class PluginTaskRuntime
                 await ProviderProtocol.WriteAsync(pipe, new(1, "observe", id, DateTimeOffset.UtcNow.AddSeconds(5), Resources: [resource], RequiredCapabilities: [resource.CapabilityId]), token);
                 while (!token.IsCancellationRequested)
                 {
-                    var response = await ProviderProtocol.ReadAsync(pipe, token);
+                    var response = sequence == 0 ? await ReadInitialObservationAsync(pipe, TimeSpan.FromSeconds(40), token)
+                        : await ProviderProtocol.ReadAsync(pipe, token);
                     if (response.Version != 1 || response.RequestId != id || response.Sequence != sequence++ || response.Type is not ("snapshot" or "update") ||
                         response.Samples is not { Length: 1 } samples || samples[0].Resource != resource || samples[0].SchemaId != schema || samples[0].SchemaVersion != 1 ||
                         samples[0].Quality == StateQuality.Known && (schema == "axiom.bool" ? samples[0].Boolean is null : samples[0].Number is null or < 0))

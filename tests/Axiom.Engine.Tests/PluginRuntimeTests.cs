@@ -11,6 +11,28 @@ namespace Axiom.Engine.Tests;
 public sealed class PluginRuntimeTests
 {
     [Fact(Timeout = 10000)]
+    public async Task InitialObservationDistinguishesTimeoutFromCancellationAndRequiresSnapshot()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var token = stop.Token;
+        var id = Guid.NewGuid().ToString("N");
+        using var server = LocalPipeFactory.Create(id, System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value);
+        using var client = new NamedPipeClientStream(".", id, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await Task.WhenAll(server.WaitForConnectionAsync(token), client.ConnectAsync(token));
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            PluginTaskRuntime.ReadInitialObservationAsync(client, TimeSpan.FromMilliseconds(50), token));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var pending = PluginTaskRuntime.ReadInitialObservationAsync(client, TimeSpan.FromSeconds(5), cancel.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        await ProviderProtocol.WriteAsync(server, new(1, "update", id, Samples: []), token);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PluginTaskRuntime.ReadInitialObservationAsync(client, TimeSpan.FromSeconds(5), token));
+        await ProviderProtocol.WriteAsync(server, new(1, "snapshot", id, Samples: []), token);
+        Assert.Equal("snapshot", (await PluginTaskRuntime.ReadInitialObservationAsync(client, TimeSpan.FromSeconds(5), token)).Type);
+    }
+
+    [Fact(Timeout = 10000)]
     public async Task ScopedHotkeyWaitsForStreamOnlyWhileDisconnected()
     {
         var sid = "test-" + Guid.NewGuid().ToString("N");
