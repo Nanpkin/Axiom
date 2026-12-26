@@ -10,6 +10,54 @@ namespace Axiom.Engine.Tests;
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 public sealed class PluginRuntimeTests
 {
+    [Fact(Timeout = 10000)]
+    public async Task ScopedHotkeyWaitsForStreamOnlyWhileDisconnected()
+    {
+        var sid = "test-" + Guid.NewGuid().ToString("N");
+        var directory = Directory.CreateTempSubdirectory("axiom-hotkey-state-");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var token = timeout.Token;
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            using var pipe = LocalPipeFactory.Create(ProviderProtocol.PipeName(sid), identity.User!.Value);
+            using var fixture = new AutomationFixture();
+            using var store = new SqliteAutomationTaskStore(Path.Combine(directory.FullName, "tasks.db"));
+            var action = new TaskInvocation("program.start", 1, ProgramCapabilities.Describe(true).Fields.Where(f => f.DefaultValue is not null)
+                .ToImmutableDictionary(f => f.Id, f => f.DefaultValue!).Add("executable", @"C:\Apps\target.exe"));
+            var detection = new TaskInvocation(HotkeyCapabilities.Pressed, 1, ImmutableDictionary<string, string>.Empty
+                .Add("chords", "Ctrl+Alt+K").Add(HotkeyCapabilities.StreamOnly, "true"));
+            var saved = await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "synthetic", false, detection, action), token);
+            await using var runtime = new PluginTaskRuntime([new ProgramPlugin(), new KeyboardPlugin()], store, sid, fixture.Engine);
+            await runtime.InitializeAsync();
+            await pipe.WaitForConnectionAsync(token);
+            var request = await ProviderProtocol.ReadAsync(pipe, token);
+            var key = Assert.Single(request.Resources!);
+            Assert.StartsWith(HotkeyCapabilities.StreamPrefix, key.ResourceId);
+            long sequence = 0;
+            async Task CheckAsync(StateQuality quality, string? reason, string expected, string diagnostic)
+            {
+                await ProviderProtocol.WriteAsync(pipe, new(1, "snapshot", request.RequestId, Sequence: sequence++,
+                    Samples: [new(key, quality, "axiom.event-count", 1, Number: quality == StateQuality.Known ? 0m : null, Reason: reason)]), token);
+                string? observed = null;
+                for (var i = 0; i < 100; i++)
+                {
+                    observed = (await runtime.ReadAsync(token)).Observations.SingleOrDefault(o => o.Name == key.ResourceId)?.Value;
+                    if (observed == expected) break;
+                    await Task.Delay(10, token);
+                }
+                Assert.Equal(expected, observed);
+                Assert.Equal(diagnostic, (await runtime.ReadRuleStatusAsync(saved.Id, token))!.Detection);
+            }
+            await CheckAsync(StateQuality.Known, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream);
+            await CheckAsync(StateQuality.Known, null, "等待快捷键", "等待事件");
+            await CheckAsync(StateQuality.Unknown, "连接状态未知", "连接状态未知", "条件未知");
+            await CheckAsync(StateQuality.Known, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream);
+            await runtime.EnsureSafeToStopAsync(token);
+        }
+        finally { directory.Delete(true); }
+    }
+
     [Fact(Timeout = 15000)]
     public async Task DetectionReadinessPushesRecoveryAfterCreatePauseAndProviderDisconnect()
     {

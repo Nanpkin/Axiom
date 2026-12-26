@@ -62,12 +62,19 @@ internal sealed class PluginTaskReader(EngineHost engine, RuntimeClock clock,
             ? "上次触发已跳过：不在允许时段，进入时段不会补执行。"
             : task.TimeWindow!.Contains(clock.UtcNow, clock.LocalTimeZone) ? "读取时在允许时段；等待新的条件边沿。" : "读取时在时段外；新的触发将跳过。", task.Id);
 
-    internal RuleStatus? Status(string id)
+    internal RuleStatus? Status(string id, ResourceScope scope, IReadOnlyDictionary<ResourceKey, string> reasons)
     {
         if (unavailable.TryGetValue(id, out var old))
             return new(old.Version, clock.UtcNow, "检测或动作暂不可用", "已保留配置，请检查规则设置。");
         var task = Active.SingleOrDefault(t => t.Id == id && Visible(t));
-        return task is null ? null : RuleStatusPresentation.Describe(engine.ReadRuleExecution(id), task.Version, clock.UtcNow);
+        if (task is null) return null;
+        var view = engine.ReadRuleExecution(id);
+        var status = RuleStatusPresentation.Describe(view, task.Version, clock.UtcNow);
+        if (view is { Value: TruthValue.False, Condition: ConditionKind.Event } && view.Version == task.Version &&
+            task.Detection.CapabilityId == HotkeyCapabilities.Pressed && HotkeyCapabilities.RequiresStream(task.Detection) &&
+            reasons.GetValueOrDefault(new(HotkeyCapabilities.Pressed, HotkeyCapabilities.DetectionResource(task.Detection), scope)) == HotkeyCapabilities.WaitingForStream)
+            return status with { Detection = HotkeyCapabilities.WaitingForStream };
+        return status;
     }
 }
 

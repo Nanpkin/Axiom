@@ -252,7 +252,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
     public Task<RuleStatus?> ReadRuleStatusAsync(string id, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        lock (statusGate) return Task.FromResult(reader.Status(id));
+        lock (statusGate) return Task.FromResult(reader.Status(id, scope, observationReasons));
     }
     private async Task RefreshObservationAsync(bool freshBaseline = false)
     {
@@ -336,6 +336,10 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                                     Record("托盘状态核对", sample.Reason, ActivityLevel.Information);
                                 observationReasons[key] = sample.Reason;
                             }
+                            else if (key.CapabilityId == HotkeyCapabilities.Pressed &&
+                                key.ResourceId.StartsWith(HotkeyCapabilities.StreamPrefix, StringComparison.Ordinal) &&
+                                sample.Reason == HotkeyCapabilities.WaitingForStream)
+                                observationReasons[key] = HotkeyCapabilities.WaitingForStream;
                             else if (key.CapabilityId is OnceTimeCapabilities.Due or ScreenContentCapabilities.Bright && !string.IsNullOrWhiteSpace(sample.Reason)) observationReasons[key] = sample.Reason;
                             else observationReasons.Remove(key);
                         }
