@@ -1,12 +1,13 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Axiom.Contracts;
 using Axiom.Domain;
 using Axiom.Infrastructure;
 
 namespace Axiom.Engine.Tests;
 
-public sealed class UsageObservationTests
+public sealed class UsageObservationTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
     private static string App(string name) => Path.Combine(Path.GetTempPath(), name + ".exe");
@@ -348,6 +349,35 @@ public sealed class UsageObservationTests
         Assert.DoesNotContain(UsageAnalysis.Analyze(unsafeObjects), s => s.Kind == "existing");
     }
 
+    // Decode the public summary independently of the producer. Older summaries keep
+    // the full field objects inline and require no transformation.
+    private static JsonDocument ReadSummary(string text)
+    {
+        var root = JsonNode.Parse(text)!.AsObject();
+        if (!root.ContainsKey("fieldDictionary")) return JsonDocument.Parse(text);
+        Assert.Contains("fieldDictionary零基", root["omissions"]!.GetValue<string>());
+        var dictionary = root["fieldDictionary"]!.AsArray();
+        var references = new HashSet<int>();
+        var total = 0;
+        foreach (var capability in root["capabilities"]!.AsArray())
+        {
+            var fields = new JsonArray();
+            foreach (var item in capability!["Fields"]!.AsArray())
+            {
+                var index = item!.GetValue<int>();
+                Assert.InRange(index, 0, dictionary.Count - 1);
+                fields.Add(dictionary[index]!.AsObject().DeepClone());
+                references.Add(index);
+                total++;
+            }
+            capability["Fields"] = fields;
+        }
+        Assert.Equal(dictionary.Count, references.Count);
+        Assert.True(dictionary.Count < total);
+        root.Remove("fieldDictionary");
+        return JsonDocument.Parse(root.ToJsonString());
+    }
+
     private static TaskCombination[] SummaryCombinations(JsonElement summary)
     {
         if (summary.TryGetProperty("combinationIndex", out var index))
@@ -392,7 +422,7 @@ public sealed class UsageObservationTests
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(UsageAnalysis.Prompt + summary) <= UsageValidation.MaximumExportBytes);
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(UsageAnalysis.Prompt + summary.Replace("\r\n", "\n").Replace("\n", "\r\n")) <= UsageValidation.MaximumExportBytes);
         Assert.DoesNotContain("synthetic-private", summary); Assert.DoesNotContain(App("Synthetic0"), summary);
-        using var document = JsonDocument.Parse(summary);
+        using var document = ReadSummary(summary);
         Assert.Equal(recorder.Session.Objects.Select(o => o.Id), document.RootElement.GetProperty("objects").EnumerateArray().Select(o => o.GetProperty("id").GetString()));
         if (document.RootElement.GetProperty("objects").EnumerateArray().Any(o => !o.TryGetProperty("kind", out _)))
             Assert.Contains("类型均application", document.RootElement.GetProperty("omissions").GetString());
@@ -422,8 +452,11 @@ public sealed class UsageObservationTests
         Assert.Equal(catalog.Combinations.Length, SummaryCombinations(document.RootElement).Length);
         var handledKeys = UsageAnalysis.AnalyzeCandidates(recorder.Session).Take(12).Select(s => UsageAnalysis.FeedbackKey(recorder.Session, s)).ToHashSet();
         var withFeedback = UsageAnalysis.Summary(recorder.Session, catalog, handledKeys);
+        output.WriteLine("UTF-8 bytes including prompt, initial {0}, with feedback {1}",
+            System.Text.Encoding.UTF8.GetByteCount(UsageAnalysis.Prompt + summary),
+            System.Text.Encoding.UTF8.GetByteCount(UsageAnalysis.Prompt + withFeedback));
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(UsageAnalysis.Prompt + withFeedback.Replace("\r\n", "\n").Replace("\n", "\r\n")) <= UsageValidation.MaximumExportBytes);
-        using var feedbackDocument = JsonDocument.Parse(withFeedback);
+        using var feedbackDocument = ReadSummary(withFeedback);
         Assert.Equal(12, feedbackDocument.RootElement.GetProperty("handledPatterns").GetArrayLength());
         Assert.InRange(feedbackDocument.RootElement.GetProperty("patterns").GetArrayLength(), 1, 12);
         Assert.Equal(catalog.Capabilities.Length, feedbackDocument.RootElement.GetProperty("capabilities").GetArrayLength());
@@ -446,6 +479,7 @@ public sealed class UsageObservationTests
             var expected = catalog.Capabilities.Single(c => c.Id == actual.Id);
             Assert.Equal(expected.Category, actual.Category); Assert.Equal(expected.Name, actual.Name);
             Assert.Equal(expected.SchemaVersion, actual.SchemaVersion); Assert.Equal(expected.Kind, actual.Kind); Assert.Equal(expected.Fields.Length, actual.Fields.Length);
+            Assert.Equal(expected.Fields.Select(f => f.Id), actual.Fields.Select(f => f.Id));
             foreach (var field in expected.Fields)
             {
                 var roundtrip = actual.Fields.Single(f => f.Id == field.Id);
@@ -530,6 +564,10 @@ public sealed class UsageObservationTests
         var recorder = Recorder(); recorder.Add(new(Now, "foreground", App("Editor")));
         var normal = UsageAnalysis.Prompt + UsageAnalysis.Summary(recorder.Session, catalog);
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(normal) <= UsageValidation.MaximumExportBytes);
+        var inline = normal[UsageAnalysis.Prompt.Length..];
+        Assert.DoesNotContain("fieldDictionary", inline);
+        using var original = ReadSummary(inline);
+        Assert.Equal(inline, original.RootElement.GetRawText());
         var large = catalog with { Capabilities = [.. catalog.Capabilities.Select(c => c with { Description = new string('说', 10000) })] };
         var compact = UsageAnalysis.Summary(recorder.Session, large);
         Assert.Contains("省略能力说明", compact);

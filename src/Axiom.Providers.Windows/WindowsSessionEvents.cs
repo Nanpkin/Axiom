@@ -18,6 +18,8 @@ public sealed class WindowsSessionEvents : IDisposable
     private readonly bool usbOnly;
     private readonly bool powerOnly;
     private readonly bool displayOnly;
+    private readonly bool monitorOnly;
+    private bool monitorRegistered;
     private readonly bool screenPowerOnly;
     private readonly bool schemeOnly;
     private readonly bool saverOnly;
@@ -31,9 +33,11 @@ public sealed class WindowsSessionEvents : IDisposable
     public ChannelReader<byte> ClockChanges => clocks.Reader;
     public bool Failed => failed;
     internal nint NotificationWindow => owner.Window;
-    public WindowsSessionEvents(bool clockOnly = false, bool usbOnly = false, bool powerOnly = false, bool displayOnly = false, bool screenPowerOnly = false, bool schemeOnly = false, bool saverOnly = false, bool presenceOnly = false, bool lockStateOnly = false, CancellationToken token = default)
+    public WindowsSessionEvents(bool clockOnly = false, bool usbOnly = false, bool powerOnly = false, bool displayOnly = false, bool screenPowerOnly = false, bool schemeOnly = false, bool saverOnly = false, bool presenceOnly = false, bool lockStateOnly = false, CancellationToken token = default, bool monitorOnly = false)
     {
         this.clockOnly = clockOnly; this.usbOnly = usbOnly; this.powerOnly = powerOnly; this.displayOnly = displayOnly; this.screenPowerOnly = screenPowerOnly; this.schemeOnly = schemeOnly; this.saverOnly = saverOnly; this.presenceOnly = presenceOnly; this.lockStateOnly = lockStateOnly;
+        this.monitorOnly = monitorOnly;
+        this.displayOnly |= monitorOnly;
         token.ThrowIfCancellationRequested();
         lock (Gate)
         {
@@ -52,6 +56,12 @@ public sealed class WindowsSessionEvents : IDisposable
         {
             owner.Ready.Wait(token);
             if (owner.Stopped.Task.IsCompleted) throw new IOException("系统通知源已停止。");
+            if (monitorOnly)
+            {
+                owner.AddMonitor();
+                monitorRegistered = true;
+                token.ThrowIfCancellationRequested();
+            }
             if (powerOnly && !owner.PowerNotificationsAvailable) throw new IOException("无法订阅供电来源变化通知。");
             if (saverOnly && !owner.SaverNotificationsAvailable) throw new IOException("无法订阅Windows节能状态报告。");
             if (schemeOnly && !owner.SchemeNotificationsAvailable) throw new IOException("无法订阅当前电源方案通知。");
@@ -75,6 +85,7 @@ public sealed class WindowsSessionEvents : IDisposable
                 if (!owner.Stopped.Task.IsCompleted && owner.Window != 0) PostMessage(owner.Window, 0x10, 0, 0);
             }
         }
+        if (monitorRegistered) owner.RemoveMonitor();
         if (last) owner.Stopped.Task.Wait(TimeSpan.FromSeconds(5));
     }
     private sealed class Hub
@@ -93,6 +104,37 @@ public sealed class WindowsSessionEvents : IDisposable
         private byte supply = 255;
         private readonly BatteryThresholdEvents battery = new();
         private static readonly Guid UsbDevice = new("A5DCBF10-6530-11D2-901F-00C04FB951ED");
+        private static readonly Guid Monitor = new("E6F07B5F-EE97-4A90-B076-33F57BF4EAA7");
+        private readonly object monitorGate = new();
+        private nint monitorRegistration;
+        private int monitors;
+        private bool stopping;
+
+        // Register only on demand. Native registration must never hold the delivery gate.
+        internal void AddMonitor()
+        {
+            lock (monitorGate)
+            {
+                if (stopping) throw new IOException("显示通知已停止。");
+                if (monitorRegistration == 0)
+                {
+                    var filter = new DeviceInterface { Size = (uint)Marshal.SizeOf<DeviceInterface>(), DeviceType = 5, ClassGuid = Monitor };
+                    monitorRegistration = RegisterDeviceNotification(Window, ref filter, 0);
+                    if (monitorRegistration == 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法订阅显示设备通知。");
+                }
+                monitors++;
+            }
+        }
+        internal void RemoveMonitor(bool stop = false)
+        {
+            lock (monitorGate)
+            {
+                if (stop) stopping = true;
+                else if (--monitors > 0) return;
+                if (monitorRegistration != 0) UnregisterDeviceNotification(monitorRegistration);
+                monitorRegistration = 0;
+            }
+        }
         private static readonly Guid BatteryPercentage = new("A7AD8041-B45A-4CAE-87A3-EECBB468A9E1");
         private static readonly Guid AcDcPowerSource = new("5D3E9A59-E9D5-4B00-A6BD-FF34FF516548");
         private static readonly Guid PowerSavingStatus = new("E00958C0-C213-4ACE-AC77-FECCED2EEEA5");
@@ -150,6 +192,7 @@ public sealed class WindowsSessionEvents : IDisposable
             finally
             {
                 if (networkSubscribed) NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
+                RemoveMonitor(stop: true);
                 if (deviceNotification != 0) UnregisterDeviceNotification(deviceNotification);
                 if (powerNotification != 0) UnregisterPowerSettingNotification(powerNotification);
                 if (supplyNotification != 0) UnregisterPowerSettingNotification(supplyNotification);
@@ -178,8 +221,12 @@ public sealed class WindowsSessionEvents : IDisposable
             if (message == 0x0219 && w is 0x8000 or 0x8004 && l != 0)
             {
                 // DEV_BROADCAST_DEVICEINTERFACE: inspect only size/type/class GUID, never its device path.
-                if (Marshal.ReadInt32(l) >= Marshal.SizeOf<DeviceInterface>() && Marshal.ReadInt32(l, 4) == 5 && Marshal.PtrToStructure<Guid>(l + 12) == UsbDevice)
-                    Publish(w == 0x8000 ? "usb-arrived" : "usb-removed");
+                if (Marshal.ReadInt32(l) >= Marshal.SizeOf<DeviceInterface>() && Marshal.ReadInt32(l, 4) == 5)
+                {
+                    var deviceClass = Marshal.PtrToStructure<Guid>(l + 12);
+                    if (deviceClass == UsbDevice) Publish(w == 0x8000 ? "usb-arrived" : "usb-removed");
+                    if (deviceClass == Monitor) MonitorChanged("display-changed");
+                }
                 return 1;
             }
             if (message == 0x007E) { Publish("display-changed"); return 0; } // WM_DISPLAYCHANGE; do not retain resolution/depth payload
@@ -190,6 +237,8 @@ public sealed class WindowsSessionEvents : IDisposable
                 if (w is 7 or 8) LockStateChanged("session-lock-changed");
                 if (w is 1 or 2 or 3 or 4 or 5 or 6 or 9) PresenceStateChanged(null); // connection/logon/control change invalidates the session report
                 if (w is 1 or 2 or 3 or 4) ScreenStateChanged(null); // console/remote attachment is not a physical screen report
+                if (w is 1 or 3 or 5) MonitorChanged("monitor-attach");
+                if (w is 2 or 4 or 6) MonitorChanged("monitor-detach");
                 if (w == 7) Publish("locked"); else if (w == 8) Publish("unlocked");
                 return 0;
             }
@@ -227,7 +276,7 @@ public sealed class WindowsSessionEvents : IDisposable
                     }
                     else if (setting == AcDcPowerSource) PowerStateChanged();
                 }
-                if (w == 0x04) { LockStateChanged("session-lock-reset"); PresenceStateChanged(null); ScreenStateChanged(null); SchemeStateChanged(true); SaverStateChanged(true); } // suspend invalidates cached state before possible resume notifications
+                if (w == 0x04) { MonitorChanged("monitor-suspend"); LockStateChanged("session-lock-reset"); PresenceStateChanged(null); ScreenStateChanged(null); SchemeStateChanged(true); SaverStateChanged(true); } // suspend invalidates cached state before possible resume notifications
                 if (w is 0x07 or 0x12) { LockStateChanged("session-lock-resumed"); PresenceStateChanged(null); }
                 if (w == 0x12) { ScreenStateChanged(null); ClockChanged(); Publish("resumed"); } // automatic resume; do not also emit the interactive-resume broadcast
                 if (w == 0x0A)
@@ -262,6 +311,12 @@ public sealed class WindowsSessionEvents : IDisposable
             lock (Gate) foreach (var client in Clients)
                 if (!client.lockStateOnly && !client.presenceOnly && !client.clockOnly && !client.screenPowerOnly && (!client.displayOnly || kind is "display-changed" or "resumed") && (!client.powerOnly || kind == "resumed") && (!client.schemeOnly || kind == "resumed") && (!client.saverOnly || kind == "resumed") && (!client.usbOnly || kind is "usb-arrived" or "usb-removed" or "resumed") && !client.queue.Writer.TryWrite(kind))
                 { client.failed = true; client.queue.Writer.TryComplete(new IOException("系统事件队列已满，检测状态未知。")); }
+        }
+        private void MonitorChanged(string kind)
+        {
+            lock (Gate) foreach (var client in Clients)
+                if (client.monitorOnly && !client.queue.Writer.TryWrite(kind))
+                { client.failed = true; client.queue.Writer.TryComplete(new IOException("显示通知队列已满。")); }
         }
         private void PowerStateChanged()
         {

@@ -12,6 +12,8 @@ internal static class BuiltInSessionProviders
         new SessionDisplayCapabilityProvider(),
         new SessionPresenceCapabilityProvider(),
         new DisplayCountCapabilityProvider(),
+        new ExternalDisplayCapabilityProvider(),
+        new OutputVolumeCapabilityProvider(),
         new HdrStateCapabilityProvider(),
         new ClockEventCapabilityProvider(),
         new NetworkCategoryCapabilityProvider(),

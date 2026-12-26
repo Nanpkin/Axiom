@@ -342,7 +342,6 @@ public static class UsageAnalysis
             compact["omissions"] = compact["omissions"]!.GetValue<string>() + "objects仅列id，类型均application。";
             compact["omissions"] = compact["omissions"]!.GetValue<string>() + "SupportsRunConditions缺省true。";
             result = compact.ToJsonString(CompactCatalogJson);
-            var patterns = compact["patterns"]!.AsArray();
             if (Encoding.UTF8.GetByteCount(result) > budget)
             {
                 // IDs already appear in capabilities. Index that table once before discarding evidence.
@@ -360,6 +359,19 @@ public static class UsageAnalysis
                 compact["omissions"] = compact["omissions"]!.GetValue<string>() + "CatalogIndices零基引用capabilities。";
                 result = compact.ToJsonString(CompactCatalogJson);
             }
+            if (Encoding.UTF8.GetByteCount(result) > budget)
+            {
+                // Index only the already redacted export, never the local catalog. The entire
+                // serialized field (including choices, bounds and flags) is its identity.
+                var indexed = IndexFields(compact);
+                var candidate = indexed.ToJsonString(CompactCatalogJson);
+                if (Encoding.UTF8.GetByteCount(candidate) < Encoding.UTF8.GetByteCount(result))
+                {
+                    compact = indexed;
+                    result = candidate;
+                }
+            }
+            var patterns = compact["patterns"]!.AsArray();
             while (Encoding.UTF8.GetByteCount(result) > budget && patterns.Count > 1)
             {
                 patterns.RemoveAt(patterns.Count - 1);
@@ -368,6 +380,32 @@ public static class UsageAnalysis
         }
         if (Encoding.UTF8.GetByteCount(result) > budget) throw new InvalidOperationException($"必要能力参数超出 64 KiB（本次UTF-8含Prompt为{Encoding.UTF8.GetByteCount(Prompt + result)}字节），无法安全生成本版摘要；未复制或上传。");
         return result;
+    }
+    private static JsonObject IndexFields(JsonObject source)
+    {
+        var indexed = source.DeepClone().AsObject();
+        var dictionary = new JsonArray();
+        var positions = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var capability in indexed["capabilities"]!.AsArray())
+        {
+            var references = new JsonArray();
+            foreach (var field in capability!["Fields"]!.AsArray())
+            {
+                var key = field!.ToJsonString(CompactCatalogJson);
+                if (!positions.TryGetValue(key, out var index))
+                {
+                    index = dictionary.Count;
+                    positions.Add(key, index);
+                    dictionary.Add(field.DeepClone());
+                }
+                references.Add(index);
+            }
+            capability["Fields"] = references;
+        }
+        indexed["fieldDictionary"] = dictionary;
+        indexed["omissions"] = indexed["omissions"]!.GetValue<string>() +
+            "每项能力的Fields按原顺序列出fieldDictionary零基下标，逐项替换为对应字段对象即可还原。建议参数仍按字段Id填写。";
+        return indexed;
     }
     public static string Prompt => "仅数据；禁执行、因果/节时推断。Kind:existing已有/extension缺能力/insufficient证据不足。handledPatterns无用户要求勿重复。仅JSON对象{Version,SessionId,Kind,Title≤120字,Explanation≤2000字,Detection,Action}；existing后两项{CapabilityId,SchemaVersion,Parameters}，否则null。自动暂停用Version=3和RunConditions={Hdr:any|on|off,TimeWindow:null或{StartMinute,EndMinute,Days}}，须runConditionsVersion=1；单条件Version=1无树；组合Version=2、Detection复制有序首叶，须compositeDetectionVersion=1且动作SupportsCompositeDetection=true；DetectionExpression={Kind:leaf,Invocation:检测}|{Kind:all|any|not,Children:[子条件]}，≤4层/16叶/64节点，all/any≥2、not=1，叶IsStateCondition=true且均与同一动作兼容，禁事件/启动。程序仅摘要app-随机别名；禁路径/命令行/代码/URL。字段Kind数值查fieldKinds；缺省说明空、布尔false。Text/TextList/DirectoryPath/Resource仅空字符串留暂停草稿手填；其余必填须有。仅目录能力/组合；combinations对象键是DetectionId、值为允许ActionId数组，与逐项数组等价；combinationIndex.Pairs[d,a]零基引用DetectionIds[d]/ActionIds[a]还原全部允许对。不确定insufficient；审阅后执行。\n\n";
 
@@ -452,6 +490,11 @@ public static class UsageAnalysis
                 WorkPreparationCapabilities.Validate(missing.Contains("steps") ? resolved with { Parameters = resolved.Parameters.SetItem("steps", "网页 | https://example.invalid/review") } : resolved);
             if (resolved.CapabilityId == OpenTargetBatchCapabilities.Open)
                 OpenTargetBatchCapabilities.Validate(missing.Contains("targets") ? resolved with { Parameters = resolved.Parameters.SetItem("targets", "网页 | https://example.invalid/review") } : resolved);
+            if (resolved.CapabilityId == OutputVolumeCapabilities.Set)
+                OutputVolumeCapabilities.Validate(resolved with
+                {
+                    Parameters = resolved.Parameters.SetItem(OutputVolumeCapabilities.Field, OutputVolumeCapabilities.Unbound)
+                }, allowUnbound: true);
             if (missing.Count > 0) return resolved;
             // Provider-specific constraints are also checked before offering the draft.
             if (resolved.CapabilityId is ConditionRestoreCapabilities.Playback or ConditionRestoreCapabilities.Microphone or ConditionRestoreCapabilities.PowerScheme or ConditionRestoreCapabilities.ProgramPriority or ConditionRestoreCapabilities.WindowState or ConditionRestoreCapabilities.TrayVisibility) ConditionRestoreCapabilities.Validate(resolved);
@@ -464,6 +507,7 @@ public static class UsageAnalysis
             if (resolved.CapabilityId == ScreenContentCapabilities.Bright) ScreenContentCapabilities.Validate(resolved);
             if (resolved.CapabilityId == SessionDisplayCapabilities.State) SessionDisplayCapabilities.Validate(resolved);
             if (resolved.CapabilityId == DisplayCountCapabilities.Count) DisplayCountCapabilities.Validate(resolved);
+            if (resolved.CapabilityId == ExternalDisplayCapabilities.Active) ExternalDisplayCapabilities.Validate(resolved);
             if (resolved.CapabilityId == PowerSaverStateCapabilities.State) PowerSaverStateCapabilities.Validate(resolved);
             if (resolved.CapabilityId == PowerSchemeStateCapabilities.State) PowerSchemeStateCapabilities.Validate(resolved);
             if (resolved.CapabilityId == PowerStateCapabilities.State) PowerStateCapabilities.Validate(resolved);

@@ -13,7 +13,8 @@ public sealed class ConditionRestorePlugin : IAutomationPlugin
     public IEnumerable<ITaskDetectionCompiler> Detections => [];
     public IEnumerable<ITaskActionCompiler> Actions => Descriptors.Select(d => new RestorableSettingTaskAction(d, ConditionRestoreCapabilities.Validate, ConditionRestoreCapabilities.ResourceId));
     public static string[] StateDetections => ["process.running", "process.exited", ForegroundCapabilities.Active, WindowPresenceCapabilities.Visible, WindowPresenceCapabilities.Absent,
-        WindowStateDetectionCapabilities.StateIs, DisplayCountCapabilities.Count, PowerStateCapabilities.State, MediaPlaybackCapabilities.State,
+        WindowStateDetectionCapabilities.StateIs, DisplayCountCapabilities.Count, ExternalDisplayCapabilities.Active,
+        PowerStateCapabilities.State, MediaPlaybackCapabilities.State,
         NetworkCategoryCapabilities.State, InternetConnectivityCapabilities.State, WifiProfileCapabilities.Connected, WifiProfileCapabilities.Disconnected,
         SessionDisplayCapabilities.State, PowerSchemeStateCapabilities.State, PowerSaverStateCapabilities.State, EndpointMuteCapabilities.State,
         BluetoothDeviceCapabilities.Connected, BluetoothDeviceCapabilities.Disconnected];
