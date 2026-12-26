@@ -9,7 +9,7 @@ internal static class ProcessCandidates
         (expectedPath is null || string.Equals(expectedPath, image, StringComparison.OrdinalIgnoreCase));
 
     internal static void Scan(IReadOnlyDictionary<string, string?> names, Func<string, Process[]> single,
-        Func<Process[]> snapshot, Action<int> inspect)
+        Func<Process[]> snapshot, Action<int, string> inspect)
     {
         if (names.Count == 0) return;
         var candidates = names.Count == 1 ? single(names.Keys.Single()) : snapshot();
@@ -20,7 +20,7 @@ internal static class ProcessCandidates
                 string name;
                 try { name = candidate.ProcessName; }
                 catch (InvalidOperationException) { continue; } // Already exited.
-                if (names.ContainsKey(name)) inspect(candidate.Id);
+                if (names.ContainsKey(name)) inspect(candidate.Id, name + ".exe");
             }
         }
         finally { foreach (var candidate in candidates) candidate.Dispose(); }

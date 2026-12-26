@@ -343,6 +343,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                         response.Type is not ("snapshot" or "update")) throw new InvalidDataException("Provider 检测流中断或缺失事件。");
                     if (samples.Any(s => !mapping.ContainsKey(s.Resource)) || samples.Select(s => s.Resource).Distinct().Count() != samples.Length)
                         throw new InvalidDataException("Provider 返回未请求的检测资源。");
+                    HashSet<string>? processWarnings = null;
                     lock (statusGate)
                         foreach (var sample in samples)
                         {
@@ -350,7 +351,17 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                             if (sample.Reason is { Length: > 300 }) throw new InvalidDataException("检测原因过长。");
                             if (sample.Quality != StateQuality.Known && !string.IsNullOrWhiteSpace(sample.Reason))
                             {
-                                if (observationReasons.GetValueOrDefault(key) != sample.Reason) Record("检测暂不可用", (key.CapabilityId == ScreenContentCapabilities.Bright ? "主屏画面分析" : key.ResourceId) + "：" + sample.Reason, ActivityLevel.Warning);
+                                if (observationReasons.GetValueOrDefault(key) != sample.Reason)
+                                {
+                                    // One process notification failure can invalidate every watched
+                                    // game. Keep each reason for status but log it once per frame.
+                                    if (key.CapabilityId == "process.running")
+                                    {
+                                        if ((processWarnings ??= []).Add(sample.Reason))
+                                            Record("检测暂不可用", "进程检测：" + sample.Reason, ActivityLevel.Warning);
+                                    }
+                                    else Record("检测暂不可用", (key.CapabilityId == ScreenContentCapabilities.Bright ? "主屏画面分析" : key.ResourceId) + "：" + sample.Reason, ActivityLevel.Warning);
+                                }
                                 observationReasons[key] = sample.Reason;
                             }
                             else if (key.CapabilityId == ConditionRestoreCapabilities.TrayVisibility && sample.Reason?.StartsWith("托盘跟随：", StringComparison.Ordinal) == true)

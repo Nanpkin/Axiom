@@ -12,20 +12,31 @@ public sealed record VerifiedProcessInstance(string ExecutablePath, int ProcessI
     DateTimeOffset StartedAtUtc, int SessionId);
 
 public sealed record ProcessPresenceChange(VerifiedProcessInstance? Instance, bool Running,
-    string? Reason = null);
+    string? Reason = null)
+{
+    // Identifies a failed lookup for isolation only. It is never proof of a running process.
+    public string? FailedImage { get; init; }
+    public bool AccessDenied { get; init; }
+}
+
+public interface IProcessObserver : IAsyncDisposable
+{
+    void Start();
+}
 
 /// <summary>
 /// Observes allowlisted processes using shared native creation events (including headless
 /// apps) and waitable process handles for exact exits. Requires an elevated Agent.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class WindowsGameProcessObserver : IAsyncDisposable
+public sealed class WindowsGameProcessObserver : IProcessObserver
 {
     private readonly Dictionary<string, string?> names;
     private readonly Dictionary<(int Pid, DateTimeOffset Started), WaitHandle> tracked = [];
     private readonly List<Task> exits = [];
     private readonly object gate = new();
     private readonly Action<ProcessPresenceChange> publish;
+    private readonly Func<string, bool>? accepts;
     private readonly string ownerSid;
     private readonly int sessionId;
     private readonly CancellationTokenSource stopping = new();
@@ -34,7 +45,12 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
     private bool started;
 
     public WindowsGameProcessObserver(IEnumerable<string> executableNames, Action<ProcessPresenceChange> publish)
+        : this(executableNames, publish, null) { }
+
+    public WindowsGameProcessObserver(IEnumerable<string> executableNames, Action<ProcessPresenceChange> publish,
+        Func<string, bool>? accepts)
     {
+        this.accepts = accepts;
         ArgumentNullException.ThrowIfNull(executableNames);
         this.publish = publish ?? throw new ArgumentNullException(nameof(publish));
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -72,7 +88,11 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
         // The native subscription is active before the one-time initial snapshot.
         try
         {
-            await hints!.ConsumeAsync(hint => Inspect(hint.ProcessId, hint.EventTime), stopping.Token).ConfigureAwait(false);
+            await hints!.ConsumeAsync(hint =>
+            {
+                if (accepts?.Invoke(hint.ExecutableName) != false)
+                    Inspect(hint.ProcessId, hint.EventTime, hint.ExecutableName);
+            }, stopping.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
         catch (IOException error)
@@ -84,10 +104,10 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
     private void Snapshot()
     {
         // The snapshot only shortlists PIDs. Inspect rechecks identity and creation time.
-        ProcessCandidates.Scan(names, Process.GetProcessesByName, Process.GetProcesses, pid => Inspect(pid));
+        ProcessCandidates.Scan(names, Process.GetProcessesByName, Process.GetProcesses, (pid, image) => Inspect(pid, image: image));
     }
 
-    private void Inspect(int pid, long? eventTime = null)
+    private void Inspect(int pid, long? eventTime = null, string? image = null)
     {
         // Dedupe only after reading creation time: an exited PID can already have
         // been reused while its old wait callback is still being dispatched.
@@ -99,6 +119,8 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
             if (process.SessionId != sessionId) return;
             var name = process.ProcessName;
             if (!names.TryGetValue(name, out var expectedPath)) return;
+            image = name + ".exe";
+            if (accepts?.Invoke(image) == false) return;
             // Some games deny PROCESS_QUERY_INFORMATION, which Process.Handle requests.
             // QUERY_LIMITED_INFORMATION is enough for image, SID and creation time;
             // SYNCHRONIZE allows an OS wait without scanning for exit.
@@ -146,9 +168,10 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
         catch (InvalidOperationException) { } // Process exited before it could be inspected.
         catch (Win32Exception error)
         {
-            publish(new(null, false, $"Process inspection failed for PID {pid}: {error.NativeErrorCode}"));
+            publish(new(null, false, $"Process inspection failed for PID {pid}: {error.NativeErrorCode}")
+                { FailedImage = image, AccessDenied = error.NativeErrorCode == 5 });
         }
-        catch (UnauthorizedAccessException error) { publish(new(null, false, error.Message)); }
+        catch (UnauthorizedAccessException error) { publish(new(null, false, error.Message) { FailedImage = image, AccessDenied = true }); }
         finally { processExit?.Dispose(); process?.Dispose(); }
     }
 
@@ -173,7 +196,8 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
         catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException)
         {
             if (!stopping.IsCancellationRequested)
-                publish(new(null, false, $"Process exit observation failed for PID {instance.ProcessId}: {error.Message}"));
+                publish(new(null, false, $"Process exit observation failed for PID {instance.ProcessId}: {error.Message}")
+                    { FailedImage = Path.GetFileName(instance.ExecutablePath) });
         }
         finally
         {

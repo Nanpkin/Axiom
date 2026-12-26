@@ -280,29 +280,7 @@ internal sealed class ProgramCapabilityProvider : ISessionCapabilityProvider
     public async Task ObserveAsync(ProviderResource[] resources, Action<ProviderUpdate> publish, CancellationToken token)
     {
         if (resources.Any(r => r.CapabilityId != "process.running" || !ValidName(r.ResourceId))) throw new ArgumentException("程序检测参数无效。");
-        var gate = new object(); var initializing = true; var unknown = false;
-        var instances = resources.ToDictionary(r => r.ResourceId, _ => new HashSet<(int, DateTimeOffset)>(), StringComparer.OrdinalIgnoreCase);
-        ProviderSample Sample(ProviderResource r) => new(r, unknown ? StateQuality.Unknown : StateQuality.Known, "axiom.bool", 1,
-            Boolean: unknown ? null : instances[r.ResourceId].Count > 0);
-        await using var observer = new WindowsGameProcessObserver(resources.Select(r => r.ResourceId), change =>
-        {
-            lock (gate)
-            {
-                if (change.Instance is not { } instance)
-                {
-                    unknown = true;
-                    if (!initializing) publish(new(true, resources.Select(Sample).ToArray()));
-                    return;
-                }
-                var name = Path.GetFileName(instance.ExecutablePath);
-                if (!instances.TryGetValue(name, out var active)) return;
-                if (change.Running) active.Add((instance.ProcessId, instance.StartedAtUtc)); else active.Remove((instance.ProcessId, instance.StartedAtUtc));
-                if (!initializing) publish(new(false, [Sample(resources.Single(r => string.Equals(r.ResourceId, name, StringComparison.OrdinalIgnoreCase)))]));
-            }
-        });
-        observer.Start();
-        lock (gate) { publish(new(true, resources.Select(Sample).ToArray())); initializing = false; }
-        await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        await new ProgramObservation(resources, publish, token).RunAsync();
     }
     private static bool ValidName(string name) => name.Length is >= 5 and <= 132 && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
         name.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) < 0;

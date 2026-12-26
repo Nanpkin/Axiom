@@ -173,7 +173,11 @@ public sealed class ProcessSubscriptionTests
         {
             Assert.Equal(name, query);
             return [self];
-        }, () => throw new InvalidOperationException(), ids.Add);
+        }, () => throw new InvalidOperationException(), (pid, image) =>
+        {
+            Assert.Equal(name + ".exe", image);
+            ids.Add(pid);
+        });
         Assert.Equal(Environment.ProcessId, Assert.Single(ids));
     }
 
@@ -188,9 +192,10 @@ public sealed class ProcessSubscriptionTests
         var inspected = 0;
         var handles = new[] { first.SafeHandle, last.SafeHandle };
         Assert.Throws<IOException>(() => ProcessCandidates.Scan(names, _ => throw new InvalidOperationException(),
-            () => { calls++; return [first, last]; }, pid =>
+            () => { calls++; return [first, last]; }, (pid, image) =>
             {
                 Assert.Equal(Environment.ProcessId, pid);
+                Assert.Equal(first.ProcessName + ".exe", image);
                 inspected++;
                 throw new IOException();
             }));
