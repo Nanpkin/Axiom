@@ -1,4 +1,5 @@
 Axiom.Engine.Tests.ArchitectureTests.CoreTestsUsePortableProviderAssemblyWithoutRecompilingProviderSources
+Axiom.Engine.Tests.ArchitectureTests.CompiledCoreContainsNoPlatformDependencyPInvokeOrHiddenClock
 Axiom.Engine.Tests.ArchitectureTests.VisibleClientOnlyReferencesProtocolAndServiceHostIsCompositionRoot
 Axiom.Engine.Tests.HostsToolTests.EveryRegisteredDetectionIncludingMonthlyCanDriveHostsAndTargetsAreSerialized
 Axiom.Engine.Tests.HostsToolTests.ProductionCatalogAndNineHostsTasksFitTheExistingPipeLimitWithUnicodeRoundTrip
@@ -18,8 +19,19 @@ Axiom.Engine.Tests.ConfigurationBackupTests
 Axiom.Engine.Tests.OutputDevicePickerTests
 Axiom.Engine.Tests.RuleBehaviorSummaryTests
 Axiom.Engine.Tests.RuleEditingTests
+Axiom.Engine.Tests.TaskSnapshotRecoveryTests
 Axiom.Engine.Tests.RuleCopyTests
 Axiom.Engine.Tests.RuleSearchTests
 Axiom.Engine.Tests.RuleCollectionsTests
+Axiom.Engine.Tests.RuleRowsTests
+Axiom.Engine.Tests.SettingsDraftTests
+Axiom.Engine.Tests.ProcessGroupTests
+Axiom.Engine.Tests.GameModeTests
+Axiom.Engine.Tests.WorkbenchNavigationTests
+Axiom.Engine.Tests.ActivityNavigationTests
+Axiom.Engine.Tests.ActivityHistoryTests
+Axiom.Engine.Tests.CompositeDiagnosticTests
+Axiom.Engine.Tests.RuleDiagnosticTests
+Axiom.Engine.Tests.CompositeDetectionTests
 Axiom.Providers.Windows.Tests.ExternalDisplayProviderTests
 Axiom.Providers.Windows.Tests.CapabilityRegistrationTests
