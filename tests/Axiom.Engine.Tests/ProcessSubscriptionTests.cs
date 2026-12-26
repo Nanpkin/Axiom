@@ -129,6 +129,26 @@ public sealed class ProcessSubscriptionTests
     }
 
     [Fact]
+    public async Task FailedConsumerReleasesSourceBeforeItsOwnerDisposesAndKeepsFailureLatched()
+    {
+        var old = new Source();
+        var next = new Source();
+        var hub = new WindowsProcessStartEvents.Hub(() => old.Stops == 0 ? old : next);
+        using var observer = new WindowsProcessStartEvents(hub, ["game.exe"]);
+        var read = observer.ConsumeAsync(_ => throw new InvalidOperationException(), default);
+        old.Fail();
+        await Assert.ThrowsAsync<IOException>(() => read.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(0, hub.Count);
+        Assert.Equal(1, old.Stops);
+        using var fresh = new WindowsProcessStartEvents(hub, ["game.exe"]);
+        next.Send("game.exe", 1);
+        Assert.True(fresh.Events.TryRead(out _));
+        Assert.Throws<IOException>(observer.ThrowIfFailed);
+        observer.Dispose();
+        Assert.Equal(1, hub.Count);
+    }
+
+    [Fact]
     public void FailedStartDoesNotKeepAClientOrPreventRecovery()
     {
         var failed = new Source { OnStart = () => throw new IOException() };

@@ -72,11 +72,7 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
         // The native subscription is active before the one-time initial snapshot.
         try
         {
-            await foreach (var hint in hints!.Events.ReadAllAsync(stopping.Token).ConfigureAwait(false))
-            {
-                hints.ThrowIfFailed();
-                Inspect(hint.ProcessId, hint.EventTime);
-            }
+            await hints!.ConsumeAsync(hint => Inspect(hint.ProcessId, hint.EventTime), stopping.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
         catch (IOException error)

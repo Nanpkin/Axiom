@@ -50,6 +50,21 @@ public sealed class WindowsProcessStartEvents : IDisposable
 
     public void Dispose() => hub.Remove(this);
 
+    internal async Task ConsumeAsync(Action<ProcessStartHint> inspect, CancellationToken token)
+    {
+        try
+        {
+            await foreach (var hint in Events.ReadAllAsync(token).ConfigureAwait(false))
+            {
+                ThrowIfFailed();
+                inspect(hint);
+            }
+        }
+        // Failed observers may remain alive to report Unknown and track old exits.
+        // Do not let them pin a failed WMI subscription until their owner shuts down.
+        finally { Dispose(); }
+    }
+
     internal interface ISource : IDisposable { void Start(Hub target); }
 
     internal sealed class Hub(Func<ISource> create)
