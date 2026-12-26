@@ -123,6 +123,12 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                         request.Type == "run-tray-tool" ? await runtime.RunTrayToolAsync(request.ExpectedVersion!.Value, deadline.Token) : runtime.ReadTrayTool();
                     await AutomationProtocol.WriteAsync(pipe, new(1, "tray-tool", request.RequestId, TrayTool: tool), deadline.Token); return;
                 }
+                if (request.Type == "read-output-devices")
+                {
+                    var devices = await OutputDeviceCatalogClient.ReadAsync(sid, deadline.Token);
+                    await AutomationProtocol.WriteAsync(pipe, new(1, "output-devices", request.RequestId, OutputDevices: devices), deadline.Token);
+                    return;
+                }
                 if (request.Type == "read-tray")
                 {
                     var catalog = await TrayCatalogClient.ReadAsync(sid, deadline.Token);

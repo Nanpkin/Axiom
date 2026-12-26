@@ -14,6 +14,8 @@ public interface ITaskActionCompiler
 {
     bool SupportsTimeWindow => false;
     TaskCapability Descriptor { get; }
+    // A portable backup can omit a machine-local resource. Such tasks stay editable while paused.
+    void ValidateActivation(TaskInvocation configuration) { }
     RuleAction Compile(TaskInvocation configuration, ResourceScope scope);
     RuleTiming Timing(TaskInvocation configuration) => new();
 }
@@ -106,6 +108,7 @@ public sealed class AutomationTaskCompiler(bool supportsCompositeDetection = fal
         task.TimeWindow?.Validate();
         if (task.TimeWindow is not null && !action.SupportsTimeWindow) throw new ArgumentException("此动作暂不支持时间段限制，请关闭限制或选择一次性动作。");
         ValidateInvocation(task.Action, action.Descriptor);
+        if (!task.Paused) action.ValidateActivation(task.Action);
     }
     public static void ValidateInvocation(TaskInvocation invocation, TaskCapability descriptor)
     {

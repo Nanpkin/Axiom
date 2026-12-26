@@ -61,6 +61,51 @@ public sealed class ConfigurationBackupTests
     }
 
     [Fact]
+    public async Task OutputDeviceBindingsAreLocalAndRestoreRequiresExplicitReselection()
+    {
+        using var source = new Fixture(); using var target = new Fixture();
+        var key = new string('A', 64);
+        var task = new AutomationTask(Guid.NewGuid().ToString("D"), 0, "Synthetic output", false,
+            new("process.running", 2, ImmutableDictionary<string, string>.Empty.Add("processNames", "example.exe")),
+            OutputVolumeTests.Action(key));
+        using (var store = new SqliteAutomationTaskStore(source.FilePath("tasks")))
+            await store.SaveAsync(task, default);
+
+        var archive = Encoding.UTF8.GetString(source.Backup.Export());
+        Assert.DoesNotContain(key, archive);
+        Assert.Contains(OutputVolumeCapabilities.Unbound, archive);
+        using (var original = new SqliteAutomationTaskStore(source.FilePath("tasks")))
+        {
+            var saved = Assert.Single(await original.ListAsync());
+            Assert.False(saved.Paused);
+            Assert.Equal(key, OutputVolumeCapabilities.Validate(saved.Action).Key);
+        }
+
+        // A modified backup cannot preselect a local device, even if its token is valid here.
+        using var fixture = new AutomationFixture();
+        ConfigurationBackup.Plan plan;
+        using (var store = new SqliteAutomationTaskStore(target.FilePath("tasks")))
+        {
+            await using var runtime = new PluginTaskRuntime([new ProgramPlugin(), new OutputVolumePlugin()], store, "synthetic", fixture.Engine);
+            var originalPlan = target.Backup.Preview(Encoding.UTF8.GetBytes(archive), runtime.ValidateRestoredTask);
+            Assert.Contains("重新选择", originalPlan.Summary);
+            plan = target.Backup.Preview(Encoding.UTF8.GetBytes(archive.Replace(OutputVolumeCapabilities.Unbound, key)), runtime.ValidateRestoredTask);
+        }
+        target.Backup.ApplyOffline(plan);
+        using var restored = new SqliteAutomationTaskStore(target.FilePath("tasks"));
+        var paused = Assert.Single(await restored.ListAsync());
+        Assert.True(paused.Paused);
+        var settings = OutputVolumeCapabilities.Validate(paused.Action, allowUnbound: true);
+        Assert.Equal((OutputVolumeCapabilities.Unbound, 31, 2), settings);
+        var compiler = new AutomationTaskCompiler();
+        compiler.Register(new ProcessRunningTaskDetection()); compiler.Register(new OutputVolumeTaskAction());
+        var scope = ResourceScope.Session("owner", 1);
+        Assert.Throws<ArgumentException>(() => compiler.Compile(paused with { Paused = false }, "owner", scope));
+        var selected = paused with { Paused = false, Action = OutputVolumeTests.Action(new('B', 64)) };
+        Assert.True(compiler.Compile(selected, "owner", scope).Enabled);
+    }
+
+    [Fact]
     public async Task LegacyTaskJsonKeepsItsShapeAcrossSaveExportAndRestore()
     {
         using var fixture = new Fixture();

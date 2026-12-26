@@ -72,6 +72,16 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
                     lifetime.CancelAfter(TimeSpan.FromMinutes(request.UsageOptions!.Minutes));
                     await UsageObservationStream.RunAsync(pipe, request, lifetime.Token); return;
                 }
+                if (request.Type == "read-output-devices")
+                {
+                    if (!registry.ContainsKey(OutputVolumeCapabilities.Set)) throw new ArgumentException("当前会话不支持指定播放设备。");
+                    lifetime.CancelAfter(request.DeadlineUtc!.Value - DateTimeOffset.UtcNow);
+                    var outputs = await WindowsAudioPlayback.ReadOutputsAsync(lifetime.Token);
+                    var choices = outputs.Select(d => new OutputDeviceChoice(d.Key, d.Label)).ToArray();
+                    OutputVolumeCapabilities.ValidateCatalog(choices);
+                    await ProviderProtocol.WriteAsync(pipe, new(1, "output-devices", request.RequestId, OutputDevices: choices), lifetime.Token);
+                    return;
+                }
                 if (request.Type == "read-tray")
                 {
                     lifetime.CancelAfter(request.DeadlineUtc!.Value - DateTimeOffset.UtcNow);

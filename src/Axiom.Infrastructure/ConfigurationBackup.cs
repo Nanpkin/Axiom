@@ -36,7 +36,21 @@ public sealed partial class ConfigurationBackup(string directory)
         if (data.Length > ConfigurationTransfer.MaximumBytes) throw new InvalidDataException("配置超出备份容量。");
         return data;
     }
-    public byte[] Export() => Encode(Read());
+    public byte[] Export()
+    {
+        var source = Read();
+        // Only redact the portable archive. The in-memory concurrency check still covers the real binding.
+        return Encode(source with { Tasks = [.. source.Tasks.Select(RemoveOutputBinding)] });
+    }
+    private static AutomationTask RemoveOutputBinding(AutomationTask task)
+    {
+        if (task.Action.CapabilityId != OutputVolumeCapabilities.Set) return task;
+        OutputVolumeCapabilities.Validate(task.Action, allowUnbound: true);
+        return task with { Paused = true, Action = task.Action with
+        {
+            Parameters = task.Action.Parameters.SetItem(OutputVolumeCapabilities.Field, OutputVolumeCapabilities.Unbound)
+        } };
+    }
     public Plan Preview(byte[] bytes, Action<AutomationTask> validateTask)
     {
         if (bytes.Length is < 1 or > ConfigurationTransfer.MaximumBytes) throw new InvalidDataException("备份大小无效。");
@@ -69,7 +83,7 @@ public sealed partial class ConfigurationBackup(string directory)
         static long Next(long? old) => checked((old ?? 0) + 1);
         var tasks = input.Tasks.Select(t =>
         {
-            var paused = t with { Paused = true, Version = Next(local.Tasks.SingleOrDefault(a => a.Id == t.Id)?.Version) };
+            var paused = RemoveOutputBinding(t) with { Paused = true, Version = Next(local.Tasks.SingleOrDefault(a => a.Id == t.Id)?.Version) };
             TaskDetectionExpressions.ValidateTask(paused);
             if (t.Id == BrightnessWheelTool.TaskId)
             {
@@ -118,6 +132,8 @@ public sealed partial class ConfigurationBackup(string directory)
     private static string Compare(Archive current, Archive next)
     {
         var lines = new List<string>();
+        if (next.Tasks.Any(t => t.Action.CapabilityId == OutputVolumeCapabilities.Set))
+            lines.Add("指定输出设备音量的规则需在本机重新选择耳机或音箱后才能启用。");
         void CompareItems<T>(string label, T[] old, T[] replacement, Func<T, string> id, Func<T, string> name, Func<T, T> comparable)
         {
             var previous = old.ToDictionary(id);

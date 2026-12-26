@@ -59,7 +59,7 @@ public static partial class WindowsAudioPlayback
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IDeviceEnumerator
     {
-        [PreserveSig] int EnumAudioEndpoints(int flow, uint mask, out nint devices);
+        [PreserveSig] int EnumAudioEndpoints(int flow, uint mask, [MarshalAs(UnmanagedType.Interface)] out IOutputCollection devices);
         [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, [MarshalAs(UnmanagedType.Interface)] out IDevice device);
         [PreserveSig] int GetDevice(nint id, out nint device);
         [PreserveSig] int RegisterEndpointNotificationCallback(nint client);
@@ -69,7 +69,7 @@ public static partial class WindowsAudioPlayback
     private interface IDevice
     {
         [PreserveSig] int Activate(ref Guid iid, uint context, nint activation, [MarshalAs(UnmanagedType.IUnknown)] out object instance);
-        [PreserveSig] int OpenPropertyStore(uint mode, out nint properties);
+        [PreserveSig] int OpenPropertyStore(uint mode, [MarshalAs(UnmanagedType.Interface)] out IOutputProperties properties);
         [PreserveSig] int GetId(out nint id);
         [PreserveSig] int GetState(out uint state);
     }
