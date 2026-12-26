@@ -12,12 +12,16 @@ public sealed class ObservationStreamTests
         public IReadOnlyCollection<string> Capabilities => [name];
         public ProviderResource[] Keys { get; } = [.. Enumerable.Range(0, width).Select(i => new ProviderResource(name, $"test-{i}"))];
         public int Active { get; private set; }
+        public Action<CancellationToken>? BeforeReady { get; set; }
+        public CancellationToken SubscriptionToken { get; private set; }
         private Action<ProviderUpdate>? publish;
         public void Send(bool snapshot, bool value = false) =>
             publish!(new(snapshot, [.. Keys.Select(key => new ProviderSample(key, StateQuality.Known, "axiom.bool", 1, Boolean: value))]));
         public Task ObserveAsync(ProviderResource[] resources, Action<ProviderUpdate> send, CancellationToken token)
         {
             if (fail) throw new ArgumentException("synthetic");
+            BeforeReady?.Invoke(token);
+            SubscriptionToken = token;
             publish = send;
             Active++;
             for (var i = 0; i < initialBurst; i++) Send(i == 0 || width > 1, i % 2 == 1);
@@ -33,7 +37,8 @@ public sealed class ObservationStreamTests
     }
 
     private static async Task ExerciseAsync(Source first, Source second, TimeSpan timeout,
-        Func<Source, Source, Task, NamedPipeClientStream, CancellationTokenSource, Task> exercise)
+        Func<Source, Source, Task, NamedPipeClientStream, CancellationTokenSource, Task> exercise,
+        Action<NamedPipeClientStream>? beforeStart = null)
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var id = Guid.NewGuid().ToString("N");
@@ -41,6 +46,7 @@ public sealed class ObservationStreamTests
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         using var client = new NamedPipeClientStream(".", id, PipeDirection.InOut, PipeOptions.Asynchronous);
         await Task.WhenAll(server.WaitForConnectionAsync(stop.Token), client.ConnectAsync(stop.Token));
+        beforeStart?.Invoke(client);
         var groups = new[] { first, second }.SelectMany(s => s.Keys.Select(key => (s, key)))
             .GroupBy(pair => (ISessionCapabilityProvider)pair.s, pair => pair.key).ToArray();
         var run = CapabilityProviderServer.ObserveAsync(server, id, groups, stop.Token, timeout);
@@ -49,6 +55,44 @@ public sealed class ObservationStreamTests
         Assert.True(run.IsCompleted);
         Assert.Equal(0, first.Active);
         Assert.Equal(0, second.Active);
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task DeadlineInterruptsSynchronousStartupAndReportsTimeout()
+    {
+        var first = new Source("first", 1);
+        var blocked = new Source("blocked");
+        var entered = false;
+        blocked.BeforeReady = token =>
+        {
+            entered = true;
+            WaitForCancellation(first, token);
+        };
+        await ExerciseAsync(first, blocked, TimeSpan.FromMilliseconds(500), async (_, _, run, _, _) =>
+        {
+            Assert.True(entered);
+            Assert.Contains("超时", (await Assert.ThrowsAsync<InvalidDataException>(() => run)).Message);
+        });
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task DisconnectInterruptsSynchronousStartupBeforeDeadline()
+    {
+        var first = new Source("first", 1);
+        var blocked = new Source("blocked");
+        await ExerciseAsync(first, blocked, TimeSpan.FromSeconds(6), async (_, _, run, _, _) => await run,
+            client => blocked.BeforeReady = token =>
+            {
+                client.Dispose();
+                WaitForCancellation(first, token);
+            });
+    }
+
+    private static void WaitForCancellation(Source earlier, CancellationToken token)
+    {
+        Assert.True(token.WaitHandle.WaitOne(TimeSpan.FromSeconds(3)), "Startup remained blocked.");
+        Assert.True(earlier.SubscriptionToken.IsCancellationRequested);
+        token.ThrowIfCancellationRequested();
     }
 
     [Fact(Timeout = 15000)]

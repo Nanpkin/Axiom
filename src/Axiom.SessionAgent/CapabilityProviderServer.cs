@@ -184,20 +184,25 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
         var bufferedSamples = 0;
         var latest = new Dictionary<ProviderResource, ProviderSample>();
         var disconnected = ProviderProtocol.ReadAsync(pipe, lifetime.Token);
+        // A provider may synchronously wait for a native listener before returning its Task.
+        // Arm cancellation before entering the first provider, independently of the receive loop.
+        var interrupt = InterruptAsync();
         long sequence = 0;
         try
         {
             foreach (var group in groups)
             {
+                lifetime.Token.ThrowIfCancellationRequested();
                 watchers.Add(group.Key.ObserveAsync(group.ToArray(), update =>
                 {
                     // Never cancel other providers under a publisher's lock or silently skip an edge.
                     if (!queue.Writer.TryWrite((group.Key, update))) failure.TrySetResult("检测更新队列已满。");
                 }, lifetime.Token));
             }
-            var ended = Task.WhenAny(disconnected, Task.WhenAny(watchers), failure.Task);
-            while (!lifetime.IsCancellationRequested)
+            var ended = Task.WhenAny(watchers);
+            while (true)
             {
+                lifetime.Token.ThrowIfCancellationRequested();
                 var next = queue.Reader.ReadAsync(lifetime.Token).AsTask();
                 await Task.WhenAny(ended, next);
                 if (failure.Task.IsCompleted) throw new InvalidDataException(await failure.Task);
@@ -224,11 +229,25 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
                 buffered.Clear();
             }
         }
+        catch (OperationCanceledException) when (failure.Task.IsCompleted)
+        {
+            // Keep the actual deadline/overflow reason for the host's failure reply.
+            throw new InvalidDataException(await failure.Task);
+        }
+        catch (OperationCanceledException) when (disconnected.IsCompleted || stopping.IsCancellationRequested) { }
         finally
         {
             lifetime.Cancel();
+            await interrupt;
             try { await disconnected; } catch (Exception e) when (e is IOException or OperationCanceledException) { }
             finally { try { await Task.WhenAll(watchers); } catch (OperationCanceledException) { } }
+        }
+        if (failure.Task.IsCompleted) throw new InvalidDataException(await failure.Task);
+
+        async Task InterruptAsync()
+        {
+            await Task.WhenAny(disconnected, failure.Task);
+            await lifetime.CancelAsync();
         }
         async Task SendAsync(ProviderMessage message)
         {
