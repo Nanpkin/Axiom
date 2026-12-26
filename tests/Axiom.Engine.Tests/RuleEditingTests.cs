@@ -128,6 +128,26 @@ public sealed class RuleEditingTests
     }
 
     [Fact]
+    public void ConsistentRepliesCannotSubstituteAnotherDeviceOrHdrTargetState()
+    {
+        var editor = new TaskEditorState();
+        var volume = new TaskInvocation(OutputVolumeCapabilities.Set, 1,
+            System.Collections.Immutable.ImmutableDictionary<string, string>.Empty
+                .Add(OutputVolumeCapabilities.Field, new string('A', 64)).Add("percent", "30").Add("delaySeconds", "0"));
+        foreach (var sent in new[] { Game() with { Action = volume }, Game() })
+        {
+            editor.Load(sent);
+            var edited = sent.Action.CapabilityId == OutputVolumeCapabilities.Set
+                ? sent.Action.Parameters.SetItem(OutputVolumeCapabilities.Field, new string('B', 64))
+                : sent.Action.Parameters.SetItem("enabled", "false");
+            var other = sent with { Version = 2, Action = sent.Action with { Parameters = edited } };
+            Assert.Throws<InvalidDataException>(() => editor.AcceptReceipt(sent, other, other));
+            Assert.Equal(sent.Version, editor.Version);
+            Assert.False(editor.Dirty);
+        }
+    }
+
+    [Fact]
     public void VerifyUnknownSaveKeepsLaterEditsAndNeverAdoptsUnrelatedOrNewerRevisions()
     {
         var sent = Game() with { Version = 0 };

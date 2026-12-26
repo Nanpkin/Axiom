@@ -93,9 +93,8 @@ internal sealed class TaskEditorState
     public bool AcceptReceipt(AutomationTask sent, AutomationTask? committed, AutomationTask current)
     {
         if (sent.Id != Id || sent.Version != Version || committed is null || !ExpectedRevision(sent, committed) ||
-            committed.Paused != sent.Paused || committed.Action.CapabilityId != sent.Action.CapabilityId ||
-            committed.Detection.CapabilityId != sent.Detection.CapabilityId ||
-            current.Id != committed.Id || current.Version != committed.Version || !SameContent(current, committed))
+            current.Id != committed.Id || current.Version != committed.Version ||
+            !MatchesCommit(sent, committed) || !SameContent(current, committed))
             throw new InvalidDataException("保存回执与当前版本不一致。");
         // Do not rebuild here: the user may be halfway through changing a condition.
         var changed = DiffersFrom(sent, Title.Trim());
@@ -117,6 +116,25 @@ internal sealed class TaskEditorState
             { Id: HostsCapabilities.TaskId, Action.CapabilityId: HostsCapabilities.Update } or
             { Id: MinecraftTool.TaskId, Action.CapabilityId: MinecraftTool.Apply };
         return stored.Id == sent.Id && stored.Version > 0 && (recreatedTool || stored.Version == sent.Version + 1);
+    }
+
+    private static bool MatchesCommit(AutomationTask sent, AutomationTask committed)
+    {
+        // The HDR backend resolves the named display and normalizes process names.
+        // All other fields, including the target HDR state, must still match.
+        if (sent.Action.CapabilityId == "display.hdr" && sent.Detection.CapabilityId == "process.running" &&
+            sent.Detection.Parameters.TryGetValue("processNames", out var names) &&
+            sent.Action.Parameters.ContainsKey("display") && committed.Action.Parameters.TryGetValue("display", out var display) &&
+            !string.IsNullOrWhiteSpace(display))
+        {
+            var normalized = string.Join("\n", ProcessGroups.SplitNames(names)).ToLowerInvariant();
+            sent = sent with
+            {
+                Detection = sent.Detection with { Parameters = sent.Detection.Parameters.SetItem("processNames", normalized) },
+                Action = sent.Action with { Parameters = sent.Action.Parameters.SetItem("display", display) }
+            };
+        }
+        return SameContent(sent, committed);
     }
 
     private static bool SameContent(AutomationTask a, AutomationTask b) =>
