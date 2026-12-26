@@ -312,7 +312,7 @@ public static partial class WindowsTrayActions
             return Shell_NotifyIcon(1, ref probe) ? IconVisibility.Hidden : IconVisibility.Missing;
         }
         if (result < 0) return IconVisibility.Missing;
-        throw new IOException("系统未返回可确认的托盘图标可见性，未当作隐藏或不存在。");
+        throw new TrayConfirmationException("系统未返回可确认的托盘图标可见性，未当作隐藏或不存在。");
     }
 
     internal static async Task<ProgramControlResult> SetVisibilityAsync(string path, (nint Window, uint Id, Guid Guid)[] candidates,
@@ -345,7 +345,7 @@ public static partial class WindowsTrayActions
             verify?.Invoke();
             if (matches.All(p => p.HasExited) || candidate.Guid == Guid.Empty &&
                 (GetWindowThreadProcessId(candidate.Window, out var pid) == 0 || !matches.Any(p => p.Id == pid && !p.HasExited)))
-                throw new IOException("本轮图标所属程序或窗口已变化。");
+                throw new TrayConfirmationException("本轮图标所属程序或窗口已变化。");
         }
         try
         {
@@ -355,22 +355,17 @@ public static partial class WindowsTrayActions
                 confirmation.Token.ThrowIfCancellationRequested(); VerifyOwner(candidate);
                 var current = ReadVisibility(candidate);
                 VerifyOwner(candidate);
-                if (current == IconVisibility.Missing) throw new IOException("本轮图标注册已不存在。");
+                if (current == IconVisibility.Missing) throw new TrayConfirmationException("未找到本轮原图标注册。");
                 if (current == desired) continue;
                 var data = new IconData { Size = (uint)Marshal.SizeOf<IconData>(), Window = candidate.Window, Id = candidate.Id, Guid = candidate.Guid,
                     Flags = 8u | (candidate.Guid == Guid.Empty ? 0u : 32u), State = visible ? 0u : 1u, Mask = 1u, Tip = "", Info = "", Title = "" };
                 VerifyOwner(candidate); confirmation.Token.ThrowIfCancellationRequested();
                 phase = "提交可见性设置";
-                if (!Shell_NotifyIcon(1, ref data)) throw new IOException("Windows未接受图标可见性设置。");
+                if (!Shell_NotifyIcon(1, ref data)) throw new TrayConfirmationException("Windows 未接受图标可见性设置。");
                 written++;
             }
-            // Explorer can emit its visibility event before committing the rectangle, and
-            // need not emit another event afterward. Allow one finite settle read, then only
-            // real events and a final deadline read; never start a periodic scan.
-            Task? settle = written > 0 ? Task.Delay(TimeSpan.FromMilliseconds(100), confirmation.Token) : null;
-            Task<bool>? notification = null;
             phase = "读回可见性";
-            while (true)
+            bool Confirmed()
             {
                 var complete = true;
                 foreach (var candidate in candidates)
@@ -380,62 +375,46 @@ public static partial class WindowsTrayActions
                     token.ThrowIfCancellationRequested(); VerifyOwner(candidate);
                     var state = ReadVisibility(candidate);
                     VerifyOwner(candidate);
-                    if (state == IconVisibility.Missing) throw new IOException("设置期间图标注册已移除，未追赶后来图标。");
+                    if (state == IconVisibility.Missing) throw new TrayConfirmationException("未找到原图标注册。");
                     complete &= state == desired;
                 }
-                if (complete) break;
-                if (confirmation.IsCancellationRequested)
+                return complete;
+            }
+            if (!await WindowsTrayConfirmation.WaitAsync(Confirmed, notifications.Events.Reader,
+                written > 0, confirmation, token, TimeProvider.System))
+            {
+                WindowsTrayConfirmation.RequireRemovalPermission(visible, removeOnUnconfirmedHide, written);
+                // Explorer accepted the hidden state, but still shows the original icon.
+                // Removal requires the caller's explicit fallback and the original identity.
+                phase = "移除仍可见的原图标注册";
+                removed = [];
+                foreach (var candidate in candidates)
                 {
-                    if (visible || !removeOnUnconfirmedHide || written == 0)
-                        throw new IOException("托盘可见性在确认期限结束时仍不匹配。");
-                    // Explorer accepted the hidden state, but still shows the original icon.
-                    // Removal requires the caller's explicit fallback and the original identity.
-                    phase = "移除仍可见的原图标注册";
-                    removed = [];
-                    foreach (var candidate in candidates)
+                    token.ThrowIfCancellationRequested(); VerifyOwner(candidate);
+                    var state = ReadVisibility(candidate);
+                    VerifyOwner(candidate);
+                    if (state == IconVisibility.Hidden) continue;
+                    if (state != IconVisibility.Visible)
+                        throw new IOException("原图标可见性未确认，未移除注册。");
+                    if (candidate.Guid != Guid.Empty)
                     {
-                        token.ThrowIfCancellationRequested(); VerifyOwner(candidate);
-                        var state = ReadVisibility(candidate);
-                        VerifyOwner(candidate);
-                        if (state == IconVisibility.Hidden) continue;
-                        if (state != IconVisibility.Visible)
-                            throw new IOException("原图标可见性未确认，未移除注册。");
-                        if (candidate.Guid != Guid.Empty)
-                        {
-                            var owners = ReadRegistrations().Where(r => r.Guid == candidate.Guid).ToArray();
-                            if (matches.Count != 1 || owners.Length == 0 || owners.Any(r => !r.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
-                                throw new IOException("原 GUID 图标的程序归属未确认，未移除注册。");
-                        }
-                        var identity = new IconData { Size = (uint)Marshal.SizeOf<IconData>(), Window = candidate.Window,
-                            Id = candidate.Id, Guid = candidate.Guid, Flags = candidate.Guid == Guid.Empty ? 0u : 32u, Tip = "", Info = "", Title = "" };
-                        token.ThrowIfCancellationRequested();
-                        if (!Shell_NotifyIcon(2, ref identity)) throw new IOException("Windows未接受移除原图标注册。");
-                        removed.Add(candidate);
+                        var owners = ReadRegistrations().Where(r => r.Guid == candidate.Guid).ToArray();
+                        if (matches.Count != 1 || owners.Length == 0 || owners.Any(r => !r.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
+                            throw new IOException("原 GUID 图标的程序归属未确认，未移除注册。");
                     }
-                    if (removed.Count > 0) await Task.Delay(TimeSpan.FromMilliseconds(100), token);
-                    foreach (var candidate in removed)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        VerifyOwner(candidate);
-                        if (ReadVisibility(candidate) != IconVisibility.Missing) throw new IOException("原图标注册仍在，未确认移除。");
-                        VerifyOwner(candidate);
-                    }
-                    break;
+                    var identity = new IconData { Size = (uint)Marshal.SizeOf<IconData>(), Window = candidate.Window,
+                        Id = candidate.Id, Guid = candidate.Guid, Flags = candidate.Guid == Guid.Empty ? 0u : 32u, Tip = "", Info = "", Title = "" };
+                    VerifyOwner(candidate); token.ThrowIfCancellationRequested();
+                    if (!Shell_NotifyIcon(2, ref identity)) throw new IOException("Windows未接受移除原图标注册。");
+                    removed.Add(candidate);
                 }
-                notification ??= notifications.Events.Reader.ReadAsync(confirmation.Token).AsTask();
-                try
+                if (removed.Count > 0) await Task.Delay(TimeSpan.FromMilliseconds(100), token);
+                foreach (var candidate in removed)
                 {
-                    if (settle is not null && await Task.WhenAny(notification, settle) == settle)
-                    {
-                        var once = settle; settle = null;
-                        await once;
-                    }
-                    else { await notification; notification = null; }
-                }
-                catch (OperationCanceledException) when (confirmation.IsCancellationRequested && !token.IsCancellationRequested)
-                {
-                    // The next iteration performs the one final actual state read.
-                    settle = null; notification = null;
+                    token.ThrowIfCancellationRequested();
+                    VerifyOwner(candidate);
+                    if (ReadVisibility(candidate) != IconVisibility.Missing) throw new IOException("原图标注册仍在，未确认移除。");
+                    VerifyOwner(candidate);
                 }
             }
             if (!visible && written > 0)
@@ -451,7 +430,10 @@ public static partial class WindowsTrayActions
             && hideOwners.Count > 0 && hideOwners.All(p => p.HasExited))
         { return new(true, "原托盘图标所属进程已退出，无需隐藏。") { Skipped = true }; }
         catch (Exception error) when (!token.IsCancellationRequested && error is not (OutOfMemoryException or StackOverflowException))
-        { return new(false, $"托盘{phase}未确认；图标可能已改变，本次不自动重试或处理后来出现的图标。"); }
+        {
+            var reason = error is TrayConfirmationException known ? known.Message : "图标可能已改变。";
+            return new(false, $"托盘{phase}未确认。{reason}本次不自动重试或处理后来出现的图标。");
+        }
         finally { confirmation.Cancel(); }
     }
     private static (nint Window,uint Id,Guid Guid)[] FindActive(string path, Registration[] registrations, List<Process> matches,
