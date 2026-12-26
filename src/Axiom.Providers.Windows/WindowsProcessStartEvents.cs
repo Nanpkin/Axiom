@@ -11,20 +11,13 @@ public sealed record ProcessStartHint(int ProcessId, long EventTime)
 }
 
 /// <summary>One native, non-polling WMI subscription per Agent, leased only while needed.</summary>
-[SupportedOSPlatform("windows")]
 public sealed class WindowsProcessStartEvents : IDisposable
 {
-    private static readonly object Gate = new();
-    private static readonly HashSet<WindowsProcessStartEvents> Clients = [];
-    private static ManagementEventWatcher? watcher;
-    private static Exception? sourceFailure;
-    private static long receivedEvents;
-    private static long routedHints;
+    private static readonly Hub Shared = new(() => OperatingSystem.IsWindows() ? new NativeSource() : throw new PlatformNotSupportedException());
+    private readonly Hub hub;
     private readonly HashSet<string> names;
     private readonly Channel<ProcessStartHint> queue = Channel.CreateBounded<ProcessStartHint>(
         new BoundedChannelOptions(256) { SingleReader = true, SingleWriter = false, AllowSynchronousContinuations = false });
-    private bool disposed;
-    private readonly bool observeAll;
     private Exception? failure;
 
     public ChannelReader<ProcessStartHint> Events => queue.Reader;
@@ -32,99 +25,186 @@ public sealed class WindowsProcessStartEvents : IDisposable
     {
         if (Volatile.Read(ref failure) is { } error) throw new IOException(error.Message, error);
     }
-    public static int ActiveConsumers { get { lock (Gate) return Clients.Count; } }
-    public static bool IsSubscribed { get { lock (Gate) return watcher is not null; } }
-    public static (long Received, long Routed) Counters => (Interlocked.Read(ref receivedEvents), Interlocked.Read(ref routedHints));
+    public static int ActiveConsumers => Shared.Count;
+    public static bool IsSubscribed => Shared.Count != 0;
+    public static (long Received, long Routed) Counters => Shared.Counters;
 
+    [SupportedOSPlatform("windows")]
     public WindowsProcessStartEvents(IEnumerable<string> executableNames, bool observeAll = false)
+        : this(Shared, executableNames, observeAll) { }
+
+    internal WindowsProcessStartEvents(Hub hub, IEnumerable<string> executableNames, bool observeAll = false)
     {
-        this.observeAll = observeAll;
+        this.hub = hub;
         names = executableNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (names.Count == 0 && !observeAll) throw new ArgumentException("At least one process name is required.", nameof(executableNames));
-        lock (Gate)
-        {
-            if (sourceFailure is not null) throw new InvalidOperationException("Process event source is reconnecting.", sourceFailure);
-            Clients.Add(this);
-            if (watcher is not null) return;
-            var query = $"SELECT * FROM Win32_ProcessStartTrace WHERE SessionID = {Process.GetCurrentProcess().SessionId}";
-            var candidate = new ManagementEventWatcher(new ManagementScope(@"\\.\root\cimv2"), new WqlEventQuery(query));
-            candidate.EventArrived += Arrived;
-            candidate.Stopped += Stopped;
-            try { candidate.Start(); watcher = candidate; }
-            catch (Exception error)
-            {
-                Clients.Remove(this); candidate.EventArrived -= Arrived; candidate.Stopped -= Stopped; candidate.Dispose();
-                if (error is UnauthorizedAccessException || error is ManagementException { ErrorCode: ManagementStatus.AccessDenied })
-                    throw new UnauthorizedAccessException("无法订阅 Windows 进程通知，请以管理员身份启动 Axiom。", error);
-                throw new IOException("无法订阅 Windows 原生进程通知，检测状态未知。", error);
-            }
-        }
-    }
-
-    private static void Arrived(object sender, EventArrivedEventArgs args)
-    {
-        try
-        {
-            using var item = args.NewEvent;
-            var name = (string)item["ProcessName"];
-            var pid = checked((int)(uint)item["ProcessID"]);
-            var time = checked((long)(ulong)item["TIME_CREATED"]);
-            Interlocked.Increment(ref receivedEvents);
-            lock (Gate)
-            {
-                foreach (var client in Clients)
-                    if (Volatile.Read(ref client.failure) is null && (client.observeAll || client.names.Contains(name)))
-                    {
-                        Interlocked.Increment(ref routedHints);
-                        if (!client.queue.Writer.TryWrite(new(pid, time) { ExecutableName = name }))
-                            client.FailClient(new IOException("Windows 进程通知队列已溢出，检测状态未知。"));
-                    }
-            }
-        }
-        catch (Exception error) when (error is ManagementException or InvalidCastException or OverflowException or ArgumentException)
-        { Fail(new IOException("Windows 进程通知无法解析，检测状态未知。", error)); }
-    }
-
-    private static void Stopped(object sender, StoppedEventArgs args)
-    {
-        lock (Gate)
-        {
-            if (!ReferenceEquals(watcher, sender)) return; // Intentional disposal already detached it.
-            Fail(new IOException($"Windows 进程通知停止：{args.Status}，检测状态未知。"));
-        }
-    }
-
-    private static void Fail(Exception error)
-    {
-        lock (Gate)
-        {
-            sourceFailure = error;
-            foreach (var client in Clients) client.FailClient(error);
-        }
+        if (observeAll) names.Clear(); // Subscribe to exactly one route even if names were also supplied.
+        hub.Add(this);
     }
 
     private void FailClient(Exception error)
     {
         Interlocked.CompareExchange(ref failure, error, null);
-        queue.Writer.TryComplete(error); // The flag is checked BEFORE draining queued hints.
+        queue.Writer.TryComplete(error);
     }
 
-    public void Dispose()
+    public void Dispose() => hub.Remove(this);
+
+    internal interface ISource : IDisposable { void Start(Hub target); }
+
+    internal sealed class Hub(Func<ISource> create)
     {
-        ManagementEventWatcher? release = null;
-        lock (Gate)
+        private readonly object gate = new();
+        private readonly HashSet<WindowsProcessStartEvents> clients = [];
+        private readonly HashSet<WindowsProcessStartEvents> all = [];
+        private readonly Dictionary<string, HashSet<WindowsProcessStartEvents>> byName = new(StringComparer.OrdinalIgnoreCase);
+        private ISource? source;
+        private Exception? sourceFailure;
+        private long received, routed;
+        internal int Count { get { lock (gate) return clients.Count; } }
+        internal (long Received, long Routed) Counters { get { lock (gate) return (received, routed); } }
+
+        internal void Add(WindowsProcessStartEvents client)
         {
-            if (disposed) return;
-            disposed = true;
-            Clients.Remove(this); queue.Writer.TryComplete();
-            if (Clients.Count == 0) { release = watcher; watcher = null; sourceFailure = null; }
+            ISource? failed = null;
+            try
+            {
+                lock (gate)
+                {
+                    if (sourceFailure is not null) throw new InvalidOperationException("Process event source is reconnecting.", sourceFailure);
+                    var first = source is null;
+                    source ??= create();
+                    clients.Add(client);
+                    if (client.names.Count == 0) all.Add(client);
+                    foreach (var name in client.names)
+                    {
+                        if (!byName.TryGetValue(name, out var group)) byName.Add(name, group = []);
+                        group.Add(client);
+                    }
+                    if (!first) return;
+                    try { source.Start(this); }
+                    catch { failed = Detach(client); throw; }
+                }
+            }
+            finally { failed?.Dispose(); }
         }
-        if (release is not null)
+
+        internal void Route<T>(ISource sender, string name, T item, Func<T, string, ProcessStartHint> read)
         {
-            release.EventArrived -= Arrived; release.Stopped -= Stopped;
-            try { release.Stop(); }
-            catch (ManagementException) { } // An already failed source still must be disposed.
-            finally { release.Dispose(); }
+            lock (gate)
+            {
+                if (!ReferenceEquals(source, sender) || sourceFailure is not null) return;
+                received++;
+                if (!byName.TryGetValue(name, out var selected) && all.Count == 0) return;
+                // Unrelated process starts need no additional WMI property reads.
+                var hint = read(item, name);
+                if (selected is not null) Deliver(selected, hint);
+                Deliver(all, hint);
+            }
+        }
+
+        private void Deliver(HashSet<WindowsProcessStartEvents> group, ProcessStartHint hint)
+        {
+            foreach (var client in group)
+            {
+                if (client.failure is not null) continue;
+                routed++;
+                if (!client.queue.Writer.TryWrite(hint))
+                    client.FailClient(new IOException("Windows 进程通知队列已溢出，检测状态未知。"));
+            }
+        }
+
+        internal void Fail(ISource sender, Exception error)
+        {
+            lock (gate)
+            {
+                if (!ReferenceEquals(source, sender)) return;
+                sourceFailure = error;
+                foreach (var client in clients) client.FailClient(error);
+            }
+        }
+
+        internal void Remove(WindowsProcessStartEvents client)
+        {
+            ISource? release;
+            lock (gate) release = Detach(client);
+            // Stop may await a callback. Detach first so it cannot reach a new generation.
+            release?.Dispose();
+        }
+
+        private ISource? Detach(WindowsProcessStartEvents client)
+        {
+            if (!clients.Remove(client)) return null;
+            all.Remove(client);
+            foreach (var name in client.names)
+            {
+                var group = byName[name];
+                group.Remove(client);
+                if (group.Count == 0) byName.Remove(name);
+            }
+            client.queue.Writer.TryComplete();
+            if (clients.Count != 0) return null;
+            var release = source;
+            source = null;
+            sourceFailure = null;
+            return release;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private sealed class NativeSource : ISource
+    {
+        private readonly ManagementEventWatcher watcher;
+        private Hub hub = null!;
+        private bool started;
+        public NativeSource()
+        {
+            using var process = Process.GetCurrentProcess();
+            var query = $"SELECT * FROM Win32_ProcessStartTrace WHERE SessionID = {process.SessionId}";
+            watcher = new(new ManagementScope(@"\\.\root\cimv2"), new WqlEventQuery(query));
+        }
+
+        public void Start(Hub target)
+        {
+            hub = target;
+            watcher.EventArrived += Arrived;
+            watcher.Stopped += Stopped;
+            try { watcher.Start(); started = true; }
+            catch (Exception error)
+            {
+                if (error is UnauthorizedAccessException || error is ManagementException { ErrorCode: ManagementStatus.AccessDenied })
+                    throw new UnauthorizedAccessException("无法订阅 Windows 进程通知，请以管理员身份启动 Axiom。", error);
+                throw new IOException("无法订阅 Windows 原生进程通知，检测状态未知。", error);
+            }
+        }
+
+        private void Arrived(object sender, EventArrivedEventArgs args)
+        {
+            try
+            {
+                using var item = args.NewEvent;
+                if (item["ProcessName"] is not string { Length: > 0 } name) throw new InvalidCastException();
+                hub.Route(this, name, item, static (data, image) =>
+                {
+                    if (data["ProcessID"] is not uint pid || data["TIME_CREATED"] is not ulong time)
+                        throw new InvalidCastException();
+                    return new(checked((int)pid), checked((long)time)) { ExecutableName = image };
+                });
+            }
+            catch (Exception error) when (error is ManagementException or InvalidCastException or OverflowException or ArgumentException)
+            { hub.Fail(this, new IOException("Windows 进程通知无法解析，检测状态未知。", error)); }
+        }
+
+        private void Stopped(object sender, StoppedEventArgs args) =>
+            hub.Fail(this, new IOException($"Windows 进程通知停止：{args.Status}，检测状态未知。"));
+
+        public void Dispose()
+        {
+            watcher.EventArrived -= Arrived;
+            watcher.Stopped -= Stopped;
+            try { if (started) watcher.Stop(); }
+            catch (ManagementException) { }
+            finally { watcher.Dispose(); }
         }
     }
 }

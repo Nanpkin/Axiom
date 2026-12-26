@@ -50,8 +50,10 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
                 throw new ArgumentException("Invalid executable name.", nameof(executableNames));
             names[name] = full;
         }
-        ownerSid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException("No current user SID.");
-        sessionId = Process.GetCurrentProcess().SessionId;
+        using var identity = WindowsIdentity.GetCurrent();
+        using var current = Process.GetCurrentProcess();
+        ownerSid = identity.User?.Value ?? throw new UnauthorizedAccessException("No current user SID.");
+        sessionId = current.SessionId;
     }
 
     public void Start()
@@ -85,14 +87,8 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
 
     private void Snapshot()
     {
-        foreach (var name in names.Keys)
-        {
-            foreach (var process in Process.GetProcessesByName(name))
-            {
-                try { Inspect(process.Id); }
-                finally { process.Dispose(); }
-            }
-        }
+        // The snapshot only shortlists PIDs. Inspect rechecks identity and creation time.
+        ProcessCandidates.Scan(names, Process.GetProcessesByName, Process.GetProcesses, pid => Inspect(pid));
     }
 
     private void Inspect(int pid, long? eventTime = null)

@@ -1,0 +1,24 @@
+using System.Diagnostics;
+
+namespace Axiom.Providers.Windows;
+
+internal static class ProcessCandidates
+{
+    internal static void Scan(IReadOnlyDictionary<string, string?> names, Func<string, Process[]> single,
+        Func<Process[]> snapshot, Action<int> inspect)
+    {
+        if (names.Count == 0) return;
+        var candidates = names.Count == 1 ? single(names.Keys.Single()) : snapshot();
+        try
+        {
+            foreach (var candidate in candidates)
+            {
+                string name;
+                try { name = candidate.ProcessName; }
+                catch (InvalidOperationException) { continue; } // Already exited.
+                if (names.ContainsKey(name)) inspect(candidate.Id);
+            }
+        }
+        finally { foreach (var candidate in candidates) candidate.Dispose(); }
+    }
+}
