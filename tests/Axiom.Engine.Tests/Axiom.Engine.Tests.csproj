@@ -72,6 +72,7 @@
     <Compile Include="../../src/Axiom.WinUI/OutputDevicePicker.cs" Link="OutputDevicePicker.cs" />
     <Compile Include="../../src/Axiom.WinUI/RuleCollections.cs" Link="RuleCollections.cs" />
     <Compile Include="../../src/Axiom.WinUI/RuleRows.cs" Link="RuleRows.cs" />
+    <Compile Include="../../src/Axiom.WinUI/SettingsDraft.cs" Link="SettingsDraft.cs" />
     <Compile Include="../../src/Axiom.WinUI/TaskEditorState.cs" Link="TaskEditorState.cs" />
     <Compile Include="../../src/Axiom.WinUI/WorkbenchNavigation.cs" Link="WorkbenchNavigation.cs" />
     <Compile Include="../../src/Axiom.WinUI/ActivityNavigation.cs" Link="ActivityNavigation.cs" />

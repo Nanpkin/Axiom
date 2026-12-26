@@ -10,9 +10,9 @@ public sealed partial class WorkbenchWindow
     private string? groupsError;
     private string groupSearch = "";
     private ProcessGroup? groupOriginal, groupDraft;
-    private bool GroupDirty => groupDraft is not null && (groupOriginal is null || groupOriginal.Name != groupDraft.Name ||
-        !groupOriginal.Entries.SequenceEqual(groupDraft.Entries) ||
-        !(groupOriginal.IncludedGroupIds ?? []).SequenceEqual(groupDraft.IncludedGroupIds ?? []));
+    private long groupSession;
+    private bool GroupDirty => groupDraft is not null &&
+        (groupOriginal is null || !SettingsDraft.SameGroup(groupOriginal, groupDraft));
 
     private UIElement BuildProcessPicker(string? value, Action<string> changed, bool includeGroups = true, bool executablePaths = false, bool currentTray = false)
     {
@@ -116,10 +116,15 @@ public sealed partial class WorkbenchWindow
     {
         if (groupEditing && groupDraft is not null)
         {
+            var session = groupSession;
+            var owner = content;
+            var selected = groupDraft;
+            bool Current() => !closed && ReferenceEquals(owner, content) && groupEditing && session == groupSession &&
+                groupDraft?.Id == selected.Id && groupDraft.Version == selected.Version;
             var back = Action("← " + route.ReturnLabel); back.Click += async (_, _) => await CancelEditorAsync();
             content.Children.Add(back);
             var name = new TextBox { Header = "组名称", MaxLength = 80, PlaceholderText = "例如 HDR 游戏、常用工具", Text = groupDraft.Name };
-            name.TextChanged += (_, _) => groupDraft = groupDraft! with { Name = name.Text }; content.Children.Add(name);
+            name.TextChanged += (_, _) => { if (Current()) groupDraft = groupDraft! with { Name = name.Text }; }; content.Children.Add(name);
             var memberSummary = Text("", 12, Muted);
             void UpdateMemberSummary()
             {
@@ -135,6 +140,7 @@ public sealed partial class WorkbenchWindow
             content.Children.Add(Text("直接添加的程序", 14, Ink, true));
             content.Children.Add(Card(BuildProcessPicker(string.Join("\n", groupDraft.Entries.Select(x => x.ProcessName)), value =>
             {
+                if (!Current()) return;
                 var old = groupDraft!.Entries;
                 groupDraft = groupDraft with { Entries = [.. ProcessGroups.SplitNames(value).Select(x =>
                     old.FirstOrDefault(e => e.ProcessName.Equals(x, StringComparison.OrdinalIgnoreCase)) ?? new ProcessGroupEntry(x, x))] };
@@ -160,6 +166,7 @@ public sealed partial class WorkbenchWindow
                 }
                 void UpdateBinding()
                 {
+                    if (!Current()) return;
                     var ids = (groupDraft!.IncludedGroupIds ?? []).Where(id => !id.Equals(candidate.Id, StringComparison.OrdinalIgnoreCase));
                     groupDraft = groupDraft with { IncludedGroupIds = checkbox.IsChecked == true ? [.. ids, candidate.Id] : [.. ids] };
                     UpdateMemberSummary();
@@ -168,27 +175,39 @@ public sealed partial class WorkbenchWindow
                 checkbox.Unchecked += (_, _) => UpdateBinding();
                 bindings.Children.Add(checkbox);
             }
+            var missing = (groupDraft.IncludedGroupIds ?? []).Except(processGroups.Select(g => g.Id), StringComparer.OrdinalIgnoreCase).ToArray();
+            if (missing.Length > 0 && groupsError is null)
+            {
+                var removeMissing = Action($"移除 {missing.Length} 个已不存在的组绑定");
+                removeMissing.Click += (_, _) =>
+                {
+                    if (!Current()) return;
+                    groupDraft = groupDraft! with { IncludedGroupIds = (groupDraft.IncludedGroupIds ?? [])
+                        .Except(missing, StringComparer.OrdinalIgnoreCase).ToArray() };
+                    Render();
+                };
+                bindings.Children.Add(removeMissing);
+            }
             if (processGroups.All(x => x.Id == groupDraft.Id)) bindings.Children.Add(Text("暂无其他进程组，创建后可回来绑定。", 12, Muted));
             content.Children.Add(new Expander { Header = "绑定其他进程组", HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, IsExpanded = (groupDraft.IncludedGroupIds ?? []).Length > 0,
                 Content = new ScrollViewer { Content = bindings, MaxHeight = 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } });
             content.Children.Add(memberSummary); UpdateMemberSummary();
-            var save = Action("保存程序组", true); save.Click += async (_, _) => await SaveGroupAsync(groupDraft!, true);
+            var save = Action("保存程序组", true);
+            save.Click += async (_, _) =>
+            {
+                if (!busy && Current()) await ChangeGroupAsync(groupDraft!, delete: false);
+            };
             footer.Children.Add(save);
             var cancel = Action("取消"); cancel.Click += async (_, _) => await CancelEditorAsync(); footer.Children.Add(cancel);
             if (groupDraft.Version > 0)
             {
                 var delete = Action("删除组"); delete.Click += async (_, _) =>
                 {
+                    if (busy || !Current()) return;
+                    var deleting = groupDraft!;
                     if (!await ConfirmAsync("删除这个进程组？", "已有任务中的程序名单会保留；被其他组绑定时，请先解除绑定。", "删除")) return;
-                    SetBusy(true);
-                    try
-                    {
-                        var response = await WorkbenchClient.RequestAsync(new(1, "delete-group", Guid.NewGuid().ToString("N"), Id: groupDraft!.Id, ExpectedVersion: groupDraft.Version));
-                        if (response.Type != "groups" || response.Groups is null) throw new InvalidOperationException(response.Error ?? "删除未确认。");
-                        processGroups = response.Groups; route.CompleteEditor(); Render(); ShowNotice("进程组已删除。", true);
-                    }
-                    catch (Exception error) { ShowNotice(error.Message); } finally { SetBusy(false); }
+                    if (!busy && Current()) await ChangeGroupAsync(deleting, delete: true);
                 };
                 footer.Children.Add(delete);
             }
@@ -237,26 +256,49 @@ public sealed partial class WorkbenchWindow
 
     private void EditGroup(ProcessGroup? group)
     {
+        if (busy || closed || page != Page.Groups || groupEditing ||
+            group is not null && !processGroups.Any(g => ReferenceEquals(g, group))) return;
+        groupSession++;
         groupOriginal = group; groupDraft = group ?? new(Guid.NewGuid().ToString("D"), 0, "", []);
         EnterEditor(Page.Groups);
     }
-    private async Task<bool> SaveGroupAsync(ProcessGroup group, bool leaveEditor)
+    private async Task ChangeGroupAsync(ProcessGroup sent, bool delete)
     {
-        if (busy) return false;
+        var session = groupSession;
+        bool Current() => !closed && groupEditing && session == groupSession &&
+            groupDraft?.Id == sent.Id && groupDraft.Version == sent.Version;
         SetBusy(true);
         try
         {
-            ProcessGroups.Normalize(group);
-            PreviewGroup(group);
-            var response = await WorkbenchClient.RequestAsync(new(1, "save-group", Guid.NewGuid().ToString("N"), Group: group));
-            if (response.Type != "groups" || response.Groups is null) throw new InvalidOperationException(response.Error ?? "保存未确认。");
+            if (!delete) { ProcessGroups.Normalize(sent); PreviewGroup(sent); }
+            var request = delete
+                ? new AutomationMessage(1, "delete-group", Guid.NewGuid().ToString("N"), Id: sent.Id, ExpectedVersion: sent.Version)
+                : new AutomationMessage(1, "save-group", Guid.NewGuid().ToString("N"), Group: sent);
+            var response = await WorkbenchClient.RequestAsync(request);
+            if (!Current()) return;
+            if (response.Type != "groups" || response.Groups is null)
+                throw new InvalidOperationException(response.Error ?? "操作未确认，当前输入已保留。");
+            ProcessGroup? remaining;
+            if (delete)
+            {
+                remaining = SettingsDraft.GroupDeleted(sent, groupDraft!, response.Groups);
+                groupOriginal = null;
+            }
+            else (groupOriginal, remaining) = SettingsDraft.GroupSaved(sent, groupDraft!, response.Groups);
             processGroups = response.Groups; groupsError = null;
-            if (leaveEditor) route.CompleteEditor();
-            Render(); ShowNotice("进程组已保存。已有任务保持原名单。", true); return true;
+            groupSession++;
+            if (remaining is null) route.CompleteEditor();
+            else groupDraft = remaining;
+            Render();
+            var message = delete ? "进程组已删除。" : "进程组已保存。已有任务保持原名单。";
+            if (remaining is not null)
+                message += delete ? "之后的修改保留为新组草稿，尚未保存。" : "之后的修改仍在编辑器中，尚未保存。";
+            ShowNotice(message, remaining is null);
         }
-        catch (Exception error) { ShowNotice(error.Message); return false; }
+        catch (Exception error) { if (Current()) ShowNotice(error.Message); }
         finally { SetBusy(false); }
     }
+
     private ProcessGroup PreviewGroup(ProcessGroup group)
     {
         var preview = group with { Name = string.IsNullOrWhiteSpace(group.Name) ? "未命名组 " + group.Id : group.Name, ResolvedEntries = null };

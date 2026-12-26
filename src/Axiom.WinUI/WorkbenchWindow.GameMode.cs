@@ -13,21 +13,31 @@ public sealed partial class WorkbenchWindow
     private string? gameModeError;
     private bool gameModeStateConfirmed;
     private static string GameModePresetPath => Path.Combine(AxiomUserData.Root, "game-mode-preset.json");
-    private bool GameModeDirty => gameModeDraft is { } draft && (gameMode is null ||
-        draft.ManualEnabled != gameMode.Settings.ManualEnabled || draft.AutomaticEnabled != gameMode.Settings.AutomaticEnabled ||
-        !(draft.ProcessNames ?? []).SequenceEqual(gameMode.Settings.ProcessNames ?? [], StringComparer.OrdinalIgnoreCase));
+    private long gameModeRequest;
+    private bool GameModeDirty => gameModeDraft is not null && !SettingsDraft.SameSettings(gameModeDraft, gameMode?.Settings);
 
     private async Task ReadGameModeAsync(bool replaceDraft = false)
     {
+        var request = ++gameModeRequest;
+        var baseline = gameMode?.Settings;
+        var before = gameModeDraft;
         try
         {
             var response = await WorkbenchClient.RequestAsync(new(1, "read-game-mode", Guid.NewGuid().ToString("N")));
+            if (closed || request != gameModeRequest) return;
             if (response.Type != "game-mode" || response.GameMode is null) throw new InvalidDataException(response.Error);
-            var dirty = GameModeDirty;
-            gameMode = response.GameMode; gameModeStateConfirmed = true; gameModeError = null;
-            if (replaceDraft || !dirty || !GameModeDirty) gameModeDraft = gameMode.Settings;
+            gameModeDraft = SettingsDraft.GameModeRead(baseline, before, gameModeDraft, response.GameMode.Settings, replaceDraft);
+            gameMode = response.GameMode;
+            gameModeStateConfirmed = true;
+            gameModeError = gameModeDraft.Version != gameMode.Settings.Version
+                ? "后台版本已变化，当前输入已保留。请核对后使用“重读已保存配置”。" : null;
         }
-        catch (Exception) { gameModeStateConfirmed = false; gameModeError = "游戏模式状态未确认。输入和上次读取的配置已保留，请刷新重试。"; }
+        catch (Exception)
+        {
+            if (closed || request != gameModeRequest) return;
+            gameModeStateConfirmed = false;
+            gameModeError = "游戏模式状态未确认。输入和上次读取的配置已保留，请刷新重试。";
+        }
     }
 
     private async Task OpenGameModeAsync()
@@ -40,6 +50,8 @@ public sealed partial class WorkbenchWindow
 
     private void BuildGameModeSettings()
     {
+        var owner = content;
+        bool CurrentPage() => !closed && page == Page.Settings && route.Detail == "游戏模式" && ReferenceEquals(owner, content);
         var saved = gameModeDraft ?? gameMode?.Settings ?? new GameModeSettings();
         var body = Column(0);
         var state = !gameModeStateConfirmed ? "状态未确认" : gameMode?.Active switch { true => "读取时已开启", false => "读取时已关闭", _ => "状态未知" };
@@ -79,6 +91,7 @@ public sealed partial class WorkbenchWindow
         var message = Text(gameModeError ?? (GameModeDirty ? "更改尚未保存" : gameMode is null ? "等待后台确认配置" : "配置已保存"), 12, gameModeError is null ? Muted : Amber);
         void Changed()
         {
+            if (!CurrentPage() || gameModeDraft is not null && gameModeDraft.Version != saved.Version) return;
             gameModeDraft = saved with { ManualEnabled = manual.IsOn, AutomaticEnabled = automatic.IsOn, ProcessNames = ProcessGroups.SplitNames(names) };
             message.Text = GameModeDirty ? "更改尚未保存" : gameMode is null ? "等待后台确认配置" : "配置已保存";
         }
@@ -98,29 +111,47 @@ public sealed partial class WorkbenchWindow
         var save = Action("保存", true); save.IsEnabled = gameMode is not null;
         save.Click += async (_, _) =>
         {
-            if (busy || gameMode is null) return;
+            if (busy || !CurrentPage() || gameMode is null) return;
             Changed();
             if (automatic.IsOn && string.IsNullOrWhiteSpace(names)) { message.Text = "请先选择至少一个自动开启的程序。"; return; }
+            if (gameModeDraft is not { } sent || sent.Version != saved.Version || sent.Version != gameMode.Settings.Version)
+            {
+                message.Text = "后台版本已变化，当前输入已保留。请核对后使用“重读已保存配置”。";
+                return;
+            }
+            var request = ++gameModeRequest;
             SetBusy(true);
             try
             {
-                var response = await WorkbenchClient.RequestAsync(new(1, "save-game-mode", Guid.NewGuid().ToString("N"), GameModeSettings: gameModeDraft));
+                var response = await WorkbenchClient.RequestAsync(new(1, "save-game-mode", Guid.NewGuid().ToString("N"), GameModeSettings: sent));
+                if (closed || request != gameModeRequest) return;
                 if (response.Type != "game-mode" || response.GameMode is null)
                 { gameModeStateConfirmed = false; gameModeError = "保存未确认，输入已保留。" + (response.Error ?? "请刷新核对后台配置。"); }
                 else
                 {
-                    gameMode = response.GameMode; gameModeDraft = gameMode.Settings; gameModeStateConfirmed = true; gameModeError = null;
-                    ShowNotice("游戏模式配置已保存。", true);
+                    gameModeDraft = SettingsDraft.GameModeSaved(sent, gameModeDraft!, response.GameMode.Settings);
+                    gameMode = response.GameMode; gameModeStateConfirmed = true; gameModeError = null;
+                    if (CurrentPage()) ShowNotice(GameModeDirty ? "游戏模式配置已保存。之后的修改仍未保存。" : "游戏模式配置已保存。", !GameModeDirty);
                 }
             }
-            catch (Exception) { gameModeStateConfirmed = false; gameModeError = "暂未收到保存结果，输入已保留。请刷新核对后台配置。"; }
-            finally { SetBusy(false); Render(); }
+            catch (Exception)
+            {
+                if (closed || request != gameModeRequest) return;
+                gameModeStateConfirmed = false;
+                gameModeError = "保存结果未确认，输入已保留。请刷新核对后台配置。";
+            }
+            finally
+            {
+                SetBusy(false);
+                if (request == gameModeRequest && page == Page.Settings) Render();
+            }
         };
         actions.Children.Add(save);
         var reload = new MenuFlyoutItem { Text = "重读已保存配置" };
         reload.Click += async (_, _) =>
         {
-            if (busy || GameModeDirty && !await ConfirmAsync("重读已保存配置？", "这会放弃本页尚未保存的输入。", "重读配置")) return;
+            if (busy || !CurrentPage() || GameModeDirty && !await ConfirmAsync("重读已保存配置？", "这会放弃本页尚未保存的输入。", "重读配置")) return;
+            if (busy || !CurrentPage()) return;
             SetBusy(true);
             try { await ReadGameModeAsync(true); Render(); }
             finally { SetBusy(false); }
@@ -131,9 +162,10 @@ public sealed partial class WorkbenchWindow
             var import = new MenuFlyoutItem { Text = "导入原预设" };
             import.Click += async (_, _) =>
             {
-                if (busy || GameModeDirty && !await ConfirmAsync("导入原预设？", "这会替换本页输入；仍需显式保存后才生效。", "导入")) return;
+                if (busy || !CurrentPage() || GameModeDirty && !await ConfirmAsync("导入原预设？", "这会替换本页输入；仍需显式保存后才生效。", "导入")) return;
                 try
                 {
+                    if (busy || !CurrentPage()) return;
                     var preset = JsonSerializer.Deserialize<GameModePreset>(File.ReadAllText(GameModePresetPath)) ?? throw new JsonException();
                     var selection = new ProcessSelectionState(null); selection.Set(ProcessGroups.SplitNames(preset.Processes), true);
                     gameModeDraft = saved with { ManualEnabled = preset.Manual, AutomaticEnabled = preset.Automatic, ProcessNames = ProcessGroups.SplitNames(selection.Value) };
