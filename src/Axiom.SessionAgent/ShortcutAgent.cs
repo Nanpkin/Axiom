@@ -1,7 +1,6 @@
 ﻿using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
 using Axiom.Contracts;
 using Axiom.Providers.Windows;
 
@@ -101,7 +100,7 @@ internal sealed class ShortcutAgent : IDisposable
             try
             {
                 request = await AutomationProtocol.ReadAsync(pipe, timeout.Token);
-                string? clientSid = null; pipe.RunAsClient(() => clientSid = WindowsIdentity.GetCurrent().User?.Value);
+                var clientSid = pipe.ReadClientSid();
                 if (clientSid != sid) throw new UnauthorizedAccessException();
                 GameHdrPipePeer.RequireHost(pipe);
                 AutomationProtocol.ValidateRequest(request, DateTimeOffset.UtcNow, shortcutAgent: true);

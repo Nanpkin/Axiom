@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 using Axiom.Engine;
 
@@ -21,8 +20,7 @@ internal sealed class RuleDraftPipeServer(EngineHost engine, string ownerSid, Ca
             {
                 request = await RuleDraftProtocol.ReadAsync(pipe, deadline.Token).ConfigureAwait(false);
                 if (request is null) return;
-                string? requesterSid = null;
-                pipe.RunAsClient(() => requesterSid = WindowsIdentity.GetCurrent().User?.Value);
+                var requesterSid = pipe.ReadClientSid();
                 if (!string.Equals(requesterSid, ownerSid, StringComparison.Ordinal))
                     throw new UnauthorizedAccessException("Client SID rejected.");
                 RuleDraftProtocol.ValidateRequest(request, DateTimeOffset.UtcNow);

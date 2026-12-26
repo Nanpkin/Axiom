@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 using Axiom.Domain;
 using Axiom.Engine;
@@ -14,7 +13,7 @@ internal static class Program
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         if (args.Length > 1 || args.Length == 1 && args[0] != "--background")
             throw new ArgumentException("Use --background or no arguments.");
-        var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException("No OS user SID.");
+        var sid = LocalUserPipe.ReadCurrentSid() ?? throw new UnauthorizedAccessException("No OS user SID.");
         using var single = new Mutex(true, @"Local\Axiom.GameHdr.Host." + sid, out var firstHost);
         if (!firstHost) throw new InvalidOperationException("Axiom host is already running in this session.");
         var ruleDatabase = RuleDraftDataPath.Prepare(sid);
@@ -225,8 +224,7 @@ internal sealed class PipeServer(EngineHost engine, ObservationCoordinator coord
                     }
                     else done = await read.ConfigureAwait(false);
                     if (done is null) break;
-                    string? actualSid = null;
-                    pipe.RunAsClient(() => actualSid = WindowsIdentity.GetCurrent().User?.Value);
+                    var actualSid = pipe.ReadClientSid();
                     if (actualSid != sid) throw new UnauthorizedAccessException("Client SID rejected.");
                     ServiceStatusProtocol.ValidateRequest(done, DateTimeOffset.UtcNow);
                     if (++requestCount > 64) throw new InvalidDataException("Request limit exceeded.");

@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -220,7 +219,7 @@ public sealed class GameHdrWindow : Window
 
     private static async Task<GameHdrMessage> RequestAsync(GameHdrMessage request)
     {
-        var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException("No user SID.");
+        var sid = LocalUserPipe.ReadCurrentSid() ?? throw new UnauthorizedAccessException("No user SID.");
         using var pipe = new NamedPipeClientStream(".", GameHdrProtocol.HostPipe(sid), PipeDirection.InOut,
             PipeOptions.Asynchronous);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(13));

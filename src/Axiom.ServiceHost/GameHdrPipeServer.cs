@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 
 namespace Axiom.ServiceHost;
@@ -21,8 +20,7 @@ internal sealed class GameHdrPipeServer(GameHdrRuntime runtime, string sid, Canc
             try
             {
                 request = await GameHdrProtocol.ReadAsync(pipe, timeout.Token) ?? throw new EndOfStreamException();
-                string? clientSid = null;
-                pipe.RunAsClient(() => clientSid = WindowsIdentity.GetCurrent().User?.Value);
+                var clientSid = pipe.ReadClientSid();
                 if (clientSid != sid) throw new UnauthorizedAccessException("Client SID rejected.");
                 GameHdrPipePeer.RequireSameSession(pipe,
                     request.Type is "event" or "hello" ? "Axiom.SessionAgent.exe" : null);

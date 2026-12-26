@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 using Axiom.Domain;
 using Axiom.Engine;
@@ -42,8 +41,7 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
             try
             {
                 request = await AutomationProtocol.ReadAsync(pipe, deadline.Token);
-                string? actualSid = null;
-                pipe.RunAsClient(() => actualSid = WindowsIdentity.GetCurrent().User?.Value);
+                var actualSid = pipe.ReadClientSid();
                 if (actualSid != sid) throw new UnauthorizedAccessException("访问被拒绝。");
                 GameHdrPipePeer.RequireSameSession(pipe, request.Type == "restore-shortcuts" ? "Axiom.SessionAgent.exe" : null);
                 if (request.Type == "save-stream")

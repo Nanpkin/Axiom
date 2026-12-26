@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Windows.Storage.Pickers;
@@ -55,7 +54,7 @@ public sealed partial class WorkbenchWindow
                     Path.GetFullPath(output).StartsWith(Path.TrimEndingDirectorySeparator(AxiomUserData.Root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("请将 JSON 备份保存在 Axiom 数据目录之外。");
             }
-            var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException();
+            var sid = LocalUserPipe.ReadCurrentSid() ?? throw new UnauthorizedAccessException();
             using var pipe = new NamedPipeClientStream(".", AutomationProtocol.PipeName(sid), PipeDirection.InOut, PipeOptions.Asynchronous);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             await pipe.ConnectForUserAsync(3000, timeout.Token);

@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using System.Threading.Channels;
 using Axiom.Contracts;
 using Axiom.Domain;
@@ -38,7 +37,7 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
             try
             {
                 request = await ProviderProtocol.ReadAsync(pipe, lifetime.Token);
-                string? caller = null; pipe.RunAsClient(() => caller = WindowsIdentity.GetCurrent().User?.Value);
+                var caller = pipe.ReadClientSid();
                 if (caller != sid) throw new UnauthorizedAccessException("Provider 用户不匹配。");
                 GameHdrPipePeer.RequireHost(pipe);
                 ProviderProtocol.Validate(request, DateTimeOffset.UtcNow);

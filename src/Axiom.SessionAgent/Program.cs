@@ -1,5 +1,5 @@
 using Axiom.Providers.Windows;
-using System.Security.Principal;
+using Axiom.Contracts;
 
 namespace Axiom.SessionAgent;
 
@@ -10,7 +10,7 @@ internal static class Program
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         if (args is ["--run"])
         {
-            var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException("No user SID.");
+            var sid = LocalUserPipe.ReadCurrentSid() ?? throw new UnauthorizedAccessException("No user SID.");
             using var single = new Mutex(true, @"Local\Axiom.GameHdr.Agent." + sid, out var firstAgent);
             if (!firstAgent) throw new InvalidOperationException("Axiom session agent is already running.");
             await using var agent = new GameHdrAgent(sid);

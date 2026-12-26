@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -216,7 +215,7 @@ public sealed class MainWindow : Window
             if (pipe is null || !pipe.IsConnected)
             {
                 readCancel?.Cancel(); pipe?.Dispose();
-                var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException("No user SID.");
+                var sid = LocalUserPipe.ReadCurrentSid() ?? throw new UnauthorizedAccessException("No user SID.");
                 pipe = new NamedPipeClientStream(".", ServiceStatusProtocol.PipeName(sid), PipeDirection.InOut, PipeOptions.Asynchronous);
                 readCancel = new CancellationTokenSource();
                 await pipe.ConnectForUserAsync(3000, readCancel.Token);

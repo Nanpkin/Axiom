@@ -9,6 +9,30 @@ namespace Axiom.Engine.Tests;
 public sealed class LocalUserPipeTests
 {
     [Fact(Timeout = 5000)]
+    public async Task ReadClientSidRequiresAConnectedCallerAndReleasesEachImpersonation()
+    {
+        var name = "axiom-client-sid-test-" + Guid.NewGuid().ToString("N");
+        using var identity = WindowsIdentity.GetCurrent();
+        var expected = identity.User!.Value;
+        Assert.Equal(expected, LocalUserPipe.ReadCurrentSid());
+        using var server = LocalPipeFactory.Create(name, expected);
+        Assert.Throws<InvalidOperationException>(() => server.ReadClientSid());
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var accepting = server.WaitForConnectionAsync(deadline.Token);
+        using var client = LocalUserPipe.Create(name);
+        await client.ConnectForUserAsync(2000, deadline.Token);
+        await accepting;
+        await client.WriteAsync(new byte[] { 1 }, deadline.Token);
+        await server.ReadExactlyAsync(new byte[1], deadline.Token);
+        for (var i = 0; i < 128; i++)
+        {
+            Assert.Equal(expected, server.ReadClientSid());
+            using var impersonated = WindowsIdentity.GetCurrent(ifImpersonating: true);
+            Assert.Null(impersonated);
+        }
+    }
+
+    [Fact(Timeout = 5000)]
     public async Task ExplicitUserOwnershipWorksForElevatedAndNormalClients()
     {
         var name = "axiom-user-owner-test-" + Guid.NewGuid().ToString("N");
