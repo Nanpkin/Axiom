@@ -4,6 +4,10 @@ namespace Axiom.Providers.Windows;
 
 internal static class ProcessCandidates
 {
+    internal static bool MatchesImage(string processName, string? expectedPath, string image) =>
+        string.Equals(Path.GetFileName(image), processName + ".exe", StringComparison.OrdinalIgnoreCase) &&
+        (expectedPath is null || string.Equals(expectedPath, image, StringComparison.OrdinalIgnoreCase));
+
     internal static void Scan(IReadOnlyDictionary<string, string?> names, Func<string, Process[]> single,
         Func<Process[]> snapshot, Action<int> inspect)
     {

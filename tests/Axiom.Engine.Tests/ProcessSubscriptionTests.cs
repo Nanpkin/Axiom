@@ -5,6 +5,18 @@ namespace Axiom.Engine.Tests;
 
 public sealed class ProcessSubscriptionTests
 {
+    [Fact]
+    public void PinnedImageMustStillMatchTheCandidateNameAndAnyRequiredFullPath()
+    {
+        var expected = Path.Combine("installed", "Game.Client.exe");
+        var other = Path.Combine("other", "game.client.EXE");
+        Assert.True(ProcessCandidates.MatchesImage("game.client", null, other));
+        Assert.True(ProcessCandidates.MatchesImage("GAME.CLIENT", expected, expected));
+        Assert.False(ProcessCandidates.MatchesImage("game.client", expected, other));
+        Assert.False(ProcessCandidates.MatchesImage("different", null, other));
+        Assert.False(ProcessCandidates.MatchesImage("game.client", null, Path.ChangeExtension(other, ".com")));
+    }
+
     private sealed class Source : WindowsProcessStartEvents.ISource
     {
         public int Starts, Stops, Reads;

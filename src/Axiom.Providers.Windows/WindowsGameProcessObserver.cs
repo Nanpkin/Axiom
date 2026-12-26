@@ -100,7 +100,9 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
         try
         {
             process = Process.GetProcessById(pid);
-            if (process.SessionId != sessionId || !names.TryGetValue(process.ProcessName, out var expectedPath)) return;
+            if (process.SessionId != sessionId) return;
+            var name = process.ProcessName;
+            if (!names.TryGetValue(name, out var expectedPath)) return;
             // Some games deny PROCESS_QUERY_INFORMATION, which Process.Handle requests.
             // QUERY_LIMITED_INFORMATION is enough for image, SID and creation time;
             // SYNCHRONIZE allows an OS wait without scanning for exit.
@@ -108,7 +110,10 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
             if (handle == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             processExit = new OwnedProcessWaitHandle(handle);
             var path = WindowsProcessIdentity.ReadImagePath(handle);
-            if (expectedPath is not null && !string.Equals(expectedPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            // The PID could have changed owners between the name lookup and OpenProcess.
+            if (!ProcessCandidates.MatchesImage(name, expectedPath, path)) return;
+            if (!ProcessIdToSessionId(pid, out var pinnedSession)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (pinnedSession != sessionId) return;
             if (!string.Equals(WindowsProcessIdentity.ReadOwnerSid(handle), ownerSid, StringComparison.Ordinal))
                 throw new UnauthorizedAccessException("Matching process belongs to another user.");
             if (!GetProcessTimes(handle, out var created, out _, out _, out _))
@@ -200,6 +205,10 @@ public sealed class WindowsGameProcessObserver : IAsyncDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ProcessIdToSessionId(int processId, out uint sessionId);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
