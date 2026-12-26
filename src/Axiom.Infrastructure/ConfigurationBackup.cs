@@ -39,6 +39,7 @@ public sealed partial class ConfigurationBackup(string directory)
     public byte[] Export()
     {
         var source = Read();
+        RequireKnownLocalTasks(source.Tasks);
         // Only redact the portable archive. The in-memory concurrency check still covers the real binding.
         return Encode(source with { Tasks = [.. source.Tasks.Select(RemoveOutputBinding)] });
     }
@@ -56,9 +57,61 @@ public sealed partial class ConfigurationBackup(string directory)
         if (bytes.Length is < 1 or > ConfigurationTransfer.MaximumBytes) throw new InvalidDataException("备份大小无效。");
         var incoming = JsonSerializer.Deserialize<Archive>(bytes, Strict) ?? throw new InvalidDataException("备份为空。");
         var current = Read();
+        RequireKnownLocalTasks(current.Tasks);
         var replacement = Prepare(incoming, current, validateTask);
         return new(replacement, SHA256.HashData(Encode(current)), Compare(current, replacement));
     }
+    // A downgraded Host can still list and remove unknown rules. It cannot safely
+    // redact their fields or replace them wholesale. Check declarations only,
+    // without contacting the Agent, looking up devices or resolving local paths.
+    private static void RequireKnownLocalTasks(AutomationTask[] tasks)
+    {
+        if (tasks.Length == 0) return;
+        var descriptors = BuiltInAutomationPlugins.Create().Append(new TrayToolPlugin())
+            .SelectMany(module => module.Detections.Select(d => d.Descriptor).Concat(module.Actions.Select(a => a.Descriptor)))
+            .DistinctBy(d => (d.Kind, d.Id)).ToDictionary(d => (d.Kind, d.Id));
+        void RequireKnown(TaskInvocation invocation, TaskCapabilityKind kind)
+        {
+            if (!descriptors.TryGetValue((kind, invocation.CapabilityId), out var capability) ||
+                invocation.SchemaVersion != capability.SchemaVersion ||
+                invocation.Parameters.Keys.Any(key => !capability.Fields.Any(field => field.Id == key)))
+                throw new InvalidDataException("未知能力、版本或字段。");
+        }
+        foreach (var task in tasks)
+        {
+            try
+            {
+                var leaves = TaskDetectionExpressions.ValidateTask(task);
+                if (task.Id == BrightnessWheelTool.TaskId)
+                {
+                    ValidateWheel(task);
+                    continue;
+                }
+                foreach (var detection in leaves) RequireKnown(detection, TaskCapabilityKind.Detection);
+                RequireKnown(task.Action, TaskCapabilityKind.Action);
+                if (task.Action.CapabilityId == OutputVolumeCapabilities.Set)
+                    OutputVolumeCapabilities.Validate(task.Action, allowUnbound: true);
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidDataException or JsonException)
+            {
+                var title = new string(task.Title.Where(c => !char.IsControl(c)).Take(120).ToArray());
+                throw new InvalidDataException($"无法安全处理本机规则“{title}”的版本或参数，未导出或替换配置。请使用支持该规则的版本，或在规则库核对并处理此规则后重试。", error);
+            }
+        }
+    }
+
+    private static BrightnessWheelSettings ValidateWheel(AutomationTask task)
+    {
+        if (task.Title != BrightnessWheelTool.Name || task.SchemaVersion != 1 || task.Detection.CapabilityId != BrightnessWheelTool.Trigger ||
+            task.Detection.SchemaVersion != 1 || task.Action.CapabilityId != BrightnessWheelTool.Command || task.Action.SchemaVersion != 1 ||
+            task.Action.Parameters.Count != 0 || task.Detection.Parameters.Keys.Any(k => k is not ("manual" or "settings")) ||
+            !task.Detection.Parameters.TryGetValue("settings", out var json) || string.IsNullOrEmpty(json))
+            throw new InvalidDataException("亮度滚轮配置无效。");
+        var settings = Parse<BrightnessWheelSettings>(json);
+        BrightnessWheelTool.Validate(settings);
+        return settings;
+    }
+
     private static Archive Prepare(Archive input, Archive local, Action<AutomationTask> validateTask)
     {
         if (input.Format != 1 || input.Tasks.Length > AutomationTaskLimits.MaximumTasks || input.Hdr.Length > 32 ||
@@ -87,12 +140,7 @@ public sealed partial class ConfigurationBackup(string directory)
             TaskDetectionExpressions.ValidateTask(paused);
             if (t.Id == BrightnessWheelTool.TaskId)
             {
-                if (t.Title != BrightnessWheelTool.Name || t.SchemaVersion != 1 || t.Detection.CapabilityId != BrightnessWheelTool.Trigger ||
-                    t.Detection.SchemaVersion != 1 || t.Action.CapabilityId != BrightnessWheelTool.Command || t.Action.SchemaVersion != 1 ||
-                    t.Action.Parameters.Count != 0 || t.Detection.Parameters.Keys.Any(k => k is not ("manual" or "settings")))
-                    throw new InvalidDataException("亮度滚轮配置无效。");
-                var settings = Parse<BrightnessWheelSettings>(t.Detection.Parameters["settings"]);
-                BrightnessWheelTool.Validate(settings);
+                var settings = ValidateWheel(t);
                 paused = paused with { Detection = t.Detection with { Parameters = t.Detection.Parameters.SetItem("manual", "false")
                     .SetItem("settings", JsonSerializer.Serialize(settings with { Enabled = false, Version = paused.Version })) } };
             }

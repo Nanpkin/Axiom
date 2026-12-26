@@ -92,6 +92,9 @@ public sealed class ConfigurationBackupTests
             plan = target.Backup.Preview(Encoding.UTF8.GetBytes(archive.Replace(OutputVolumeCapabilities.Unbound, key)), runtime.ValidateRestoredTask);
         }
         target.Backup.ApplyOffline(plan);
+        var reexport = Encoding.UTF8.GetString(target.Backup.Export());
+        Assert.DoesNotContain(key, reexport);
+        Assert.Contains(OutputVolumeCapabilities.Unbound, reexport);
         using var restored = new SqliteAutomationTaskStore(target.FilePath("tasks"));
         var paused = Assert.Single(await restored.ListAsync());
         Assert.True(paused.Paused);
@@ -103,6 +106,84 @@ public sealed class ConfigurationBackupTests
         Assert.Throws<ArgumentException>(() => compiler.Compile(paused with { Paused = false }, "owner", scope));
         var selected = paused with { Paused = false, Action = OutputVolumeTests.Action(new('B', 64)) };
         Assert.True(compiler.Compile(selected, "owner", scope).Enabled);
+    }
+
+    [Theory]
+    [InlineData(OutputVolumeCapabilities.Set, 2)]
+    [InlineData("future-output-device", 1)]
+    [InlineData("program.start", 1)]
+    public async Task UnknownLocalFieldsOrVersionsBlockExportAndReplacementButNotDeletion(string action, int version)
+    {
+        using var source = new Fixture();
+        var empty = source.Backup.Export();
+        var key = new string('A', 64);
+        using var fixture = new AutomationFixture();
+        using var store = new SqliteAutomationTaskStore(source.FilePath("tasks"));
+        var old = await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "Future rule", true,
+            new("process.running", 2, ImmutableDictionary<string, string>.Empty.Add("processNames", "example.exe")),
+            OutputVolumeTests.Action(key) with { CapabilityId = action, SchemaVersion = version }), default);
+        await using var runtime = new PluginTaskRuntime([new ProgramPlugin(), new OutputVolumePlugin()], store, "synthetic", fixture.Engine);
+        await runtime.InitializeAsync();
+        var failure = Assert.Throws<InvalidDataException>(() => source.Backup.Export());
+        Assert.Contains(old.Title, failure.Message);
+        Assert.DoesNotContain(key, failure.Message);
+        Assert.Throws<InvalidDataException>(() => source.Backup.Preview(empty, runtime.ValidateRestoredTask));
+        var unchanged = Assert.Single(await store.ListAsync());
+        Assert.Equal(key, unchanged.Action.Parameters[OutputVolumeCapabilities.Field]);
+        Assert.Equal(old.Id, Assert.Single((await runtime.ReadAsync(default)).Tasks).Id);
+        await runtime.DeleteAsync(old.Id, old.Version, default);
+        Assert.Equal(empty, source.Backup.Export());
+    }
+
+    [Fact]
+    public async Task FullLibraryWithOfflineHardwareAndNestedGroupsRoundTripsAndRejectsInvalidInput()
+    {
+        using var source = new Fixture();
+        await source.Seed();
+        var key = new string('A', 64);
+        ConfigurationBackup.Plan plan;
+        using (var fixture = new AutomationFixture())
+        using (var store = new SqliteAutomationTaskStore(source.FilePath("tasks")))
+        {
+            var seed = (await store.ListAsync()).Single(t => t.Action.CapabilityId == "program.start");
+            var program = seed.Action with { Parameters = seed.Action.Parameters.SetItem("arguments", new string('测', 4096)) };
+            for (var i = 2; i < AutomationTaskLimits.MaximumTasks; i++)
+            {
+                await store.SaveAsync(seed with
+                {
+                    Id = Guid.NewGuid().ToString("D"), Version = 0, Title = $"Synthetic {i}",
+                    Action = i == 2 ? OutputVolumeTests.Action(key) : program,
+                    Detection = i == 3 ? new(ExternalDisplayCapabilities.Active, 1,
+                        ImmutableDictionary<string, string>.Empty.Add("state", "external")) : seed.Detection
+                }, default);
+            }
+            // Compile the preview without starting any provider or enabling saved rules.
+            await using var runtime = new PluginTaskRuntime(BuiltInAutomationPlugins.Create(), store, "synthetic", fixture.Engine);
+            var bytes = source.Backup.Export();
+            Assert.True(bytes.Length > AutomationProtocol.MaximumFrame);
+            Assert.DoesNotContain(key, Encoding.UTF8.GetString(bytes));
+            using var wire = new MemoryStream();
+            await ConfigurationTransfer.WriteAsync(wire, bytes, default);
+            wire.Position = 0;
+            var received = await new ConfigurationTransfer(bytes.Length).ReadAsync(wire, default);
+            plan = source.Backup.Preview(received, runtime.ValidateRestoredTask);
+            Assert.Throws<JsonException>(() => source.Backup.Preview(bytes[..^1], runtime.ValidateRestoredTask));
+            var changed = System.Text.Json.Nodes.JsonNode.Parse(bytes)!;
+            changed["Tasks"]![0]!["future"] = true;
+            Assert.Throws<JsonException>(() => source.Backup.Preview(JsonSerializer.SerializeToUtf8Bytes(changed), runtime.ValidateRestoredTask));
+            Assert.Equal(bytes, source.Backup.Export());
+        }
+        source.Backup.ApplyOffline(plan);
+        using var reopened = new SqliteAutomationTaskStore(source.FilePath("tasks"));
+        var tasks = await reopened.ListAsync();
+        Assert.Equal(AutomationTaskLimits.MaximumTasks, tasks.Length);
+        Assert.All(tasks, t => Assert.True(t.Paused));
+        Assert.Equal(OutputVolumeCapabilities.Unbound,
+            tasks.Single(t => t.Action.CapabilityId == OutputVolumeCapabilities.Set).Action.Parameters[OutputVolumeCapabilities.Field]);
+        using var groups = new SqliteProcessGroupStore(source.FilePath("process-groups"));
+        Assert.Equal("game.exe", Assert.Single(groups.Read().Single(g => g.Name == "Parent").EffectiveEntries).ProcessName);
+        using var hdr = new SqliteGameHdrStore(source.FilePath("game-hdr"));
+        Assert.Equal("display", Assert.Single(await hdr.ListAsync()).DisplayPath);
     }
 
     [Fact]
