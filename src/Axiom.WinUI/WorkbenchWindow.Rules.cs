@@ -216,10 +216,12 @@ public sealed partial class WorkbenchWindow
     private async Task CheckSaveAsync()
     {
         var submitted = editor.UnconfirmedSave!;
+        var session = editor.Session;
         SetBusy(true);
         try
         {
             var reply = await WorkbenchClient.RequestAsync(new(1, "read", Guid.NewGuid().ToString("N")));
+            if (closed || !editing || session != editor.Session) return;
             if (reply.Type != "snapshot" || reply.Snapshot is null) throw new InvalidDataException();
             status = reply.Snapshot; reachable = true; readAt = DateTimeOffset.Now; runStatesFailed = false;
             var stored = status.Tasks.FirstOrDefault(x => x.Id == submitted.Id);
@@ -241,10 +243,15 @@ public sealed partial class WorkbenchWindow
         }
         catch (Exception)
         {
+            if (closed || !editing || session != editor.Session) return;
             reachable = false;
             ShowNotice("暂时无法核对结果，输入已保留。连接恢复后请再次核对。");
         }
-        finally { Render(); SetBusy(false); }
+        finally
+        {
+            if (!closed && editing && session == editor.Session) Render();
+            SetBusy(false);
+        }
     }
     private async Task ToggleRuleAsync(AutomationTask rule)
     {
@@ -268,10 +275,13 @@ public sealed partial class WorkbenchWindow
     }
     private async Task MutateAsync(AutomationMessage request, string expected, string message, bool leaveEditor)
     {
+        var session = editor.Session;
+        bool Stale() => closed || leaveEditor && (!editing || session != editor.Session);
         SetBusy(true);
         try
         {
             var response = await WorkbenchClient.RequestAsync(request);
+            if (Stale()) return;
             if (response.Type == "error")
             { ShowNotice(WorkbenchPresentation.SaveError(response.Error)); return; }
             if (response.Type != expected || response.Snapshot is null) throw new InvalidDataException();
@@ -280,7 +290,8 @@ public sealed partial class WorkbenchWindow
             if (leaveEditor && request.Task is { } sent)
             {
                 var saved = status.Tasks.FirstOrDefault(x => x.Id == sent.Id) ?? throw new InvalidDataException();
-                RevealSavedRule(saved, sent.Version == 0);
+                var keepDraft = editor.AcceptReceipt(sent, response.Task, saved);
+                RevealSavedRule(saved, sent.Version == 0, keepDraft);
                 return;
             }
             if (leaveEditor) route.CompleteEditor();
@@ -288,8 +299,9 @@ public sealed partial class WorkbenchWindow
         }
         catch (Exception)
         {
+            if (Stale()) return;
             reachable = false;
-            if (leaveEditor && request.Task is { } sent)
+            if (leaveEditor && request.Task is { } sent && sent.Version == editor.Version)
             {
                 editor.MarkUnconfirmed(sent);
                 ShowNotice("保存结果未确认，输入已保留。点击“核对保存结果”读取后台记录，不会重复提交。");

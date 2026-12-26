@@ -10,6 +10,7 @@ internal sealed class TaskEditorState
 {
     public string Id { get; private set; } = Guid.NewGuid().ToString("D");
     public long Version { get; private set; }
+    public long Session { get; private set; }
     public string Title { get; set; } = "";
     public bool Paused { get; set; }
     public WeeklyTimeWindow? TimeWindow { get; set; }
@@ -81,22 +82,48 @@ internal sealed class TaskEditorState
             UnconfirmedSave = null;
             return SaveCheck.NotFound;
         }
+        if (stored is null || !ExpectedRevision(sent, stored) || !SameContent(sent, stored))
+            return SaveCheck.Conflict;
+        AdoptRevision(stored);
+        return SaveCheck.Confirmed;
+    }
+
+    // A direct save returns the committed task and a subsequent snapshot. Never
+    // rebase the draft on another writer's later edit, even if the ID matches.
+    public bool AcceptReceipt(AutomationTask sent, AutomationTask? committed, AutomationTask current)
+    {
+        if (sent.Id != Id || sent.Version != Version || committed is null || !ExpectedRevision(sent, committed) ||
+            committed.Paused != sent.Paused || committed.Action.CapabilityId != sent.Action.CapabilityId ||
+            committed.Detection.CapabilityId != sent.Detection.CapabilityId ||
+            current.Id != committed.Id || current.Version != committed.Version || !SameContent(current, committed))
+            throw new InvalidDataException("保存回执与当前版本不一致。");
+        // Do not rebuild here: the user may be halfway through changing a condition.
+        var changed = DiffersFrom(sent, Title.Trim());
+        AdoptRevision(current);
+        return changed;
+    }
+
+    private void AdoptRevision(AutomationTask stored)
+    {
+        UnconfirmedSave = null;
+        original = stored;
+        Version = stored.Version;
+    }
+
+    private static bool ExpectedRevision(AutomationTask sent, AutomationTask stored)
+    {
         // Fixed tool IDs survive deletion, so recreation can advance a prior revision.
         var recreatedTool = sent.Version == 0 && sent is
             { Id: HostsCapabilities.TaskId, Action.CapabilityId: HostsCapabilities.Update } or
             { Id: MinecraftTool.TaskId, Action.CapabilityId: MinecraftTool.Apply };
-        if (stored is null || stored.Id != sent.Id || stored.Version <= 0 ||
-            (!recreatedTool && stored.Version != sent.Version + 1) || stored.SchemaVersion != sent.SchemaVersion ||
-            stored.Title != sent.Title || stored.Paused != sent.Paused || stored.TimeWindow != sent.TimeWindow ||
-            stored.RunConditions != sent.RunConditions || !Same(stored.Detection, sent.Detection) ||
-            !Same(stored.Action, sent.Action) || !SameTree(stored.DetectionExpression, sent.DetectionExpression))
-            return SaveCheck.Conflict;
-        // Adopt only the confirmed revision. Keep edits made after the request was sent.
-        UnconfirmedSave = null;
-        original = stored;
-        Version = stored.Version;
-        return SaveCheck.Confirmed;
+        return stored.Id == sent.Id && stored.Version > 0 && (recreatedTool || stored.Version == sent.Version + 1);
     }
+
+    private static bool SameContent(AutomationTask a, AutomationTask b) =>
+        a.SchemaVersion == b.SchemaVersion && a.Title == b.Title && a.Paused == b.Paused && a.TimeWindow == b.TimeWindow &&
+        a.RunConditions == b.RunConditions && Same(a.Detection, b.Detection) && Same(a.Action, b.Action) &&
+        SameTree(a.DetectionExpression, b.DetectionExpression);
+
     public bool Complete
     {
         get
@@ -108,8 +135,10 @@ internal sealed class TaskEditorState
         }
     }
     public bool Dirty => original is null ? Title.Length > 0 || Detection is not null || DetectionExpression is not null || Action is not null || Paused || TimeWindow is not null || RunConditions is not null :
-        Title != original.Title || Paused != original.Paused || TimeWindow != original.TimeWindow || RunConditions != original.RunConditions || !Same(Detection, original.Detection) ||
-        !Same(Action, original.Action) || !SameTree(DetectionExpression, original.DetectionExpression);
+        DiffersFrom(original, Title);
+    private bool DiffersFrom(AutomationTask saved, string title) =>
+        title != saved.Title || Paused != saved.Paused || TimeWindow != saved.TimeWindow || RunConditions != saved.RunConditions ||
+        !Same(Detection, saved.Detection) || !Same(Action, saved.Action) || !SameTree(DetectionExpression, saved.DetectionExpression);
     private static bool Same(TaskInvocation? a, TaskInvocation? b) => a is null ? b is null : b is not null && TaskDetectionExpressions.SameInvocation(a, b);
     private static bool SameTree(TaskDetectionExpression? a, TaskDetectionExpression? b) => a is null ? b is null : b is not null &&
         a.Kind == b.Kind && Same(a.Invocation, b.Invocation) && Children(a).Length == Children(b).Length && Children(a).Zip(Children(b)).All(pair => SameTree(pair.First, pair.Second));
@@ -120,6 +149,7 @@ internal sealed class TaskEditorState
             .ToImmutableDictionary(x => x.Id, x => x.DefaultValue ?? "false"));
     public void Load(AutomationTask? task)
     {
+        Session++;
         UnconfirmedSave = null;
         CopyCollectionId = null;
         original = task; Id = task?.Id ?? Guid.NewGuid().ToString("D"); Version = task?.Version ?? 0;
