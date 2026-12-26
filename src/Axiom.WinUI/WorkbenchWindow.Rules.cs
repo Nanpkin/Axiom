@@ -145,7 +145,7 @@ public sealed partial class WorkbenchWindow
     private void RevealSavedRule(AutomationTask saved, bool created, bool keepDraft = false)
     {
         LoadRuleCollections();
-        var next = created && !HostsEditor ? ruleCollections.FileNew(saved.Id) : ruleCollections;
+        var next = created && !HostsEditor ? ruleCollections.FileNew(saved.Id, editor.CopyCollectionId) : ruleCollections;
         var failed = next != ruleCollections && !SaveRuleCollections(next);
         // A failed local preference write must never be mistaken for a failed Host save.
         if (!ruleCollections.Includes(saved.Id)) ruleCollections = ruleCollections with { Selected = "" };

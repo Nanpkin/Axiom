@@ -24,6 +24,41 @@ internal sealed class TaskEditorState
     public bool RequiresCopy => original is not null && Action is not null &&
         (original.Action.CapabilityId == "display.hdr") != (Action.CapabilityId == "display.hdr");
 
+    public string? CopyCollectionId { get; private set; }
+
+    public static bool IsToolTask(AutomationTask task) =>
+        task.Id.ToLowerInvariant() is HostsCapabilities.TaskId or MinecraftTool.TaskId or BrightnessWheelTool.TaskId or TrayTool.TaskId ||
+        task.Action.CapabilityId is HostsCapabilities.Update or MinecraftTool.Apply or BrightnessWheelTool.Command ||
+        task.Detection.CapabilityId is MinecraftTool.Launch or BrightnessWheelTool.Trigger or TrayTool.Trigger;
+
+    public void LoadPausedCopy(AutomationTask source, AutomationSnapshot snapshot, RuleCollections collections)
+    {
+        source = snapshot.Tasks.FirstOrDefault(t => t.Id == source.Id && t.Version == source.Version && t.Version > 0) ??
+            throw new ArgumentException("原规则已变化，请刷新后重试。");
+        if (snapshot.Tasks.Length >= AutomationTaskLimits.MaximumTasks)
+            throw new ArgumentException("规则数量已达上限。");
+        var leaves = TaskDetectionExpressions.ValidateTask(source);
+        source.TimeWindow?.Validate();
+        if (IsToolTask(source) || leaves.Any(d => d.CapabilityId is MinecraftTool.Launch or BrightnessWheelTool.Trigger or TrayTool.Trigger))
+            throw new ArgumentException("专用工具任务无法复制为普通规则。");
+        var candidate = new TaskEditorState();
+        candidate.Load(source);
+        var action = snapshot.Capabilities.FirstOrDefault(c => c.Kind == TaskCapabilityKind.Action &&
+            c.Id == source.Action.CapabilityId && c.SchemaVersion == source.Action.SchemaVersion);
+        if (action is null || source.TimeWindow is not null && !action.SupportsTimeWindow ||
+            !candidate.CanSave(snapshot) || !candidate.SupportsAction(action, snapshot.Combinations) ||
+            leaves.Any(d => !snapshot.Capabilities.Any(c => c.Kind == TaskCapabilityKind.Detection &&
+                c.Id == d.CapabilityId && c.SchemaVersion == d.SchemaVersion)))
+            throw new ArgumentException("当前后台不支持完整复制这条规则，请检查条件、动作和时段。");
+
+        const string suffix = "（副本）";
+        var end = Math.Min(source.Title.Length, 120 - suffix.Length);
+        if (end > 0 && char.IsHighSurrogate(source.Title[end - 1])) end--;
+        LoadDraft(source with { Id = Guid.NewGuid().ToString("D"), Version = 0,
+            Title = source.Title[..end].TrimEnd() + suffix, Paused = true });
+        CopyCollectionId = collections.CollectionOf(source.Id);
+    }
+
     public AutomationTask PreparePausedCopy()
     {
         if (!RequiresCopy) throw new InvalidOperationException("当前任务无需另存。");
@@ -86,6 +121,7 @@ internal sealed class TaskEditorState
     public void Load(AutomationTask? task)
     {
         UnconfirmedSave = null;
+        CopyCollectionId = null;
         original = task; Id = task?.Id ?? Guid.NewGuid().ToString("D"); Version = task?.Version ?? 0;
         TimeWindow = task?.TimeWindow;
         RunConditions = task?.RunConditions;

@@ -114,6 +114,20 @@ public sealed partial class WorkbenchWindow
         var history = new MenuFlyoutItem { Text = "查看状态与活动", Icon = new FontIcon { Glyph = "\uE81C" } };
         history.Click += async (_, _) => await OpenActivityAsync(task);
         menu.Items.Add(history);
+        if (!TaskEditorState.IsToolTask(task))
+        {
+            var copy = new MenuFlyoutItem { Text = "复制为暂停草稿", Icon = new SymbolIcon(Symbol.Copy),
+                IsEnabled = reachable && collectionsLoaded };
+            copy.Click += (_, _) =>
+            {
+                if (busy || closed || editing || page != Page.Rules || status is null || !reachable || !collectionsLoaded) return;
+                try { editor.LoadPausedCopy(task, status, ruleCollections); }
+                catch (ArgumentException error) { ShowNotice(error.Message); return; }
+                EnterEditor(Page.Rules);
+                ShowNotice("副本尚未保存，默认暂停。保存时将沿用原分类，原规则保持不变。", true);
+            };
+            menu.Items.Add(copy);
+        }
         var move = new MenuFlyoutSubItem { Text = "移至分类", IsEnabled = collectionsLoaded };
         void Add(string id, string name)
         {

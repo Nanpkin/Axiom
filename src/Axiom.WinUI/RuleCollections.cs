@@ -31,7 +31,11 @@ internal sealed record RuleCollections(RuleCollection[] Collections, Dictionary<
     public static RuleCollections Empty => new([], []);
     public string CollectionOf(string taskId) => Assignments.TryGetValue(taskId, out var id) && Collections.Any(x => x.Id == id) ? id : Unfiled;
     public bool Includes(string taskId) => Selected.Length == 0 || CollectionOf(taskId) == Selected;
-    public RuleCollections FileNew(string taskId) => Selected is "" or Unfiled ? this : Move(taskId, Selected);
+    public RuleCollections FileNew(string taskId, string? copyCollectionId = null)
+    {
+        var id = copyCollectionId ?? Selected;
+        return id is "" or Unfiled ? this : Move(taskId, id);
+    }
 
     public RuleCollections Rename(string? id, string name)
     {
