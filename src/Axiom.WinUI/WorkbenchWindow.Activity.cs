@@ -13,26 +13,25 @@ public sealed partial class WorkbenchWindow
     private string? activityDetailError;
     private double activityListOffset;
     private bool activityRestoreScroll;
-    private ActivityPage? activity;
+    private ActivityNavigation activityNavigation = new();
+    private ActivityPage? activity => activityNavigation.Page;
     private string? activityError;
-    private long? activityBeforeId;
-    private readonly Stack<long?> activityPositions = [];
     private bool activityScrollToTop;
-    private string? activityRuleId, activityRuleTitle;
+    private string? activityRuleId => activityNavigation.RuleId;
+    private string? activityRuleTitle;
 
-    private void ResetActivityFilter()
+    private void ResetActivityFilter(AutomationTask? task = null)
     {
-        activityRuleId = activityRuleTitle = null;
-        activity = null; activityBeforeId = null; activityError = null; activityPositions.Clear();
+        activityNavigation = new(task?.Id); activityRuleTitle = task?.Title;
+        activityError = null;
         selectedActivity = null; activityDetail = null; activityRestoreScroll = false;
     }
 
     private async Task OpenActivityAsync(AutomationTask? task)
     {
         if (busy || closed) return;
-        ResetActivityFilter();
+        ResetActivityFilter(task);
         notice.IsOpen = false;
-        activityRuleId = task?.Id; activityRuleTitle = task?.Title;
         route.Open(Page.Activity); pageScrollToTop = true;
         Render(); await RefreshAsync();
     }
@@ -104,13 +103,13 @@ public sealed partial class WorkbenchWindow
                 HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8) });
             empty.Children.Add(Text(activity is null ? "活动记录尚未读取" : "这里还没有活动", 22, Ink, true));
             empty.Children.Add(Text(activity is null ? "连接后台后点击刷新，即可查看已保存的记录。" :
-                activityRuleId is not null && activityBeforeId is null ? "暂时没有关联到此规则的活动。较早版本未记录规则来源，可在全部活动中查看。" :
-                activityBeforeId is null ? "检测、执行与配置操作发生后，会按时间显示在这里。" : "更早的记录已被清理，可返回查看较新的活动。", 14, Muted));
+                activityRuleId is not null && !activityNavigation.HasNewer ? "暂时没有关联到此规则的活动。较早版本未记录规则来源，可在全部活动中查看。" :
+                !activityNavigation.HasNewer ? "检测、执行与配置操作发生后，会按时间显示在这里。" : "更早的记录已被清理，可返回查看较新的活动。", 14, Muted));
             content.Children.Add(Card(empty, Surface, 28));
         }
         else
         {
-            if (activityPositions.Count > 0 || activity.BeforeId is not null) pageTools.Children.Add(ActivityPager());
+            if (activityNavigation.HasNewer || activity.BeforeId is not null) pageTools.Children.Add(ActivityPager());
             // Group consecutive dates so each page follows the durable event order.
             DateOnly? date = null;
             StackPanel? rows = null;
@@ -170,7 +169,7 @@ public sealed partial class WorkbenchWindow
                     BorderThickness = new Thickness(0, rows.Children.Count == 0 ? 0 : 1, 0, 0) });
             }
         }
-        if (activity is not null && (activityPositions.Count > 0 || activity.BeforeId is not null)) content.Children.Add(ActivityPager());
+        if (activity is not null && (activityNavigation.HasNewer || activity.BeforeId is not null)) content.Children.Add(ActivityPager());
     }
 
     private async Task OpenActivityDetailAsync(WorkbenchPresentation.ActivityGroup group)
@@ -243,48 +242,36 @@ public sealed partial class WorkbenchWindow
         var pager = new Grid { ColumnSpacing = 8 };
         pager.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         pager.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var newer = Action("← 较新记录"); newer.IsEnabled = reachable && activityPositions.Count > 0;
+        var newer = Action("← 较新记录"); newer.IsEnabled = activityNavigation.HasNewer;
         newer.Click += async (_, _) => await ChangeActivityPageAsync(older: false); pager.Children.Add(newer);
-        var older = Action("更早记录 →"); older.IsEnabled = reachable && activity?.BeforeId is not null;
+        var older = Action("更早记录 →"); older.IsEnabled = activityNavigation.HasOlder;
         older.Click += async (_, _) => await ChangeActivityPageAsync(older: true);
         Grid.SetColumn(older, 1); pager.Children.Add(older);
         return pager;
     }
 
-    private async Task<bool> ReadActivityCoreAsync(long? beforeId, bool reset)
+    private async Task ReadActivityCoreAsync(ActivityMove move)
     {
         try
         {
-            var pageSize = CalculateActivityPageSize();
-            var request = new AutomationMessage(1, activityRuleId is null ? "read-activity" : "read-rule-diagnostics",
-                Guid.NewGuid().ToString("N"), Id: activityRuleId, ActivityBeforeId: beforeId, ActivityPageSize: pageSize);
-            var response = await WorkbenchClient.RequestAsync(request);
-            if (request.Id is not null && response is { Type: "error", Error: "请求字段无效。" or "请求操作或字段无效。" })
-                response = await WorkbenchClient.RequestAsync(request with { Type = "read-rule-activity", RequestId = Guid.NewGuid().ToString("N") });
-            if (response.Type != "activity" || response.Activity is null) throw new InvalidDataException(response.Error ?? "活动记录回复未确认。");
-            activity = response.Activity; activityBeforeId = beforeId; activityError = null;
+            await activityNavigation.ReadAsync(move, CalculateActivityPageSize(), request => WorkbenchClient.RequestAsync(request));
+            reachable = true;
+            activityError = null;
             activityScrollToTop = true;
-            if (reset) activityPositions.Clear();
-            Render(); return true;
         }
-        catch (Exception) { activityError = "活动记录读取失败，请刷新重试。上次读取的记录仍保留。"; Render(); return false; }
+        catch (Exception)
+        {
+            reachable = false;
+            activityError = activity is null ? "活动记录读取失败，请刷新重试。" : "读取失败，仍保留上次读取的记录。可重试翻页或刷新。";
+        }
+        Render();
     }
 
     private async Task ChangeActivityPageAsync(bool older)
     {
-        if (busy || closed) return;
-        var target = older ? activity?.BeforeId : activityPositions.Count > 0 ? activityPositions.Peek() : null;
-        if (older && target is null || !older && activityPositions.Count == 0) return;
-        var previous = activityBeforeId;
+        if (busy || closed || !(older ? activityNavigation.HasOlder : activityNavigation.HasNewer)) return;
         SetBusy(true);
-        try
-        {
-            if (await ReadActivityCoreAsync(target, reset: false))
-            {
-                if (older) activityPositions.Push(previous); else activityPositions.Pop();
-                Render();
-            }
-        }
+        try { await ReadActivityCoreAsync(older ? ActivityMove.Older : ActivityMove.Newer); }
         finally { SetBusy(false); }
     }
 
@@ -297,7 +284,8 @@ public sealed partial class WorkbenchWindow
             var response = await WorkbenchClient.RequestAsync(new(1, "clear-old-activity", Guid.NewGuid().ToString("N")));
             if (response.Type != "activity-cleared" || response.ActivityCleanup is null)
                 throw new InvalidDataException(response.Error ?? "清理结果未确认，请刷新核对。");
-            await ReadActivityCoreAsync(null, reset: true);
+            ResetActivityFilter();
+            await ReadActivityCoreAsync(ActivityMove.Refresh);
             ShowNotice(response.ActivityCleanup.DeletedCount == 0 ? "没有七天前的记录，最近七天的活动已保留。" :
                 $"已清除 {response.ActivityCleanup.DeletedCount} 条七天前的记录，最近七天的活动已保留。", true);
         }

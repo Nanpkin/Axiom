@@ -444,6 +444,7 @@ public sealed partial class WorkbenchWindow : Window
         SetBusy(true);
         try
         {
+            if (page == Page.Activity) { await ReadActivityCoreAsync(ActivityMove.Refresh); return; }
             var response = await WorkbenchClient.RequestAsync(new(1, "read", Guid.NewGuid().ToString("N")));
             if (response.Type != "snapshot" || response.Snapshot is null) throw new InvalidDataException(response.Error);
             StopRunStatesWatch();
@@ -453,7 +454,6 @@ public sealed partial class WorkbenchWindow : Window
             if (page == Page.Toolbox) { await ReadSteamToolAsync(false); await ReadTrayToolAsync(); await ReadBrightnessWheelAsync(); }
             if (page == Page.Usage) await ReadUsageAsync();
             Render();
-            if (page == Page.Activity) await ReadActivityCoreAsync(null, reset: true);
             if (page == Page.Settings)
             {
                 await ReadGameModeAsync();
