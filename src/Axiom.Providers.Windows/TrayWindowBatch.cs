@@ -2,6 +2,17 @@ namespace Axiom.Providers.Windows;
 
 internal static class TrayWindowBatch
 {
+    // A capacity-one channel keeps a pending change while the previous scan runs.
+    // Merge only notifications before the next scan, with a fixed, non-sliding deadline.
+    internal static async Task WaitForChangeAsync(System.Threading.Channels.ChannelReader<bool> events,
+        TimeProvider time, CancellationToken token)
+    {
+        await events.ReadAsync(token);
+        await Task.Delay(TimeSpan.FromMilliseconds(32), time, token);
+        events.TryRead(out _);
+        token.ThrowIfCancellationRequested();
+    }
+
     // Keep only handles belonging to already matched processes. Multiple process
     // instances of one target share its limit. A missing target retains its slot.
     internal static List<HashSet<nint>> Collect(IEnumerable<IEnumerable<int>> targets,

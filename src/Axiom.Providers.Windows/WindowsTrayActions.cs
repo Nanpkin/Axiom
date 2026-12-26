@@ -36,28 +36,25 @@ public static partial class WindowsTrayActions
                 lock (gate)
                 {
                     var registrations = ReadRegistrations();
-                    var targets = new List<(string Path, List<Process> Matches)>(previous.Count);
+                    var targets = previous.Keys.ToDictionary(path => path, _ => new List<Process>(), StringComparer.OrdinalIgnoreCase);
                     try
                     {
-                        foreach (var path in previous.Keys)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            targets.Add((path, WindowsProgramControl.Matching(path)));
-                        }
+                        WindowsProgramControl.CollectTrayProcesses(targets, token);
                         // Keep matched process handles pinned through this one observation only.
                         // The snapshot supplies candidates, never authorization for a write.
-                        var windows = TrayWindowBatch.Collect(targets.Select(t => t.Matches.Select(p => p.Id)),
+                        var windows = TrayWindowBatch.Collect(targets.Values.Select(matches => matches.Select(p => p.Id)),
                             EnumerateWindows, token);
-                        for (var index = 0; index < targets.Count; index++)
+                        var index = 0;
+                        foreach (var (path, matches) in targets)
                         {
                             token.ThrowIfCancellationRequested();
-                            var (path, matches) = targets[index];
                             var active = matches.Count == 0 ? [] : FindActive(path, registrations, matches, token, windows[index]).ToHashSet();
+                            index++;
                             appeared |= active.Except(previous[path]).Any();
                             previous[path] = active;
                         }
                     }
-                    finally { foreach (var target in targets) foreach (var process in target.Matches) process.Dispose(); }
+                    finally { foreach (var matches in targets.Values) foreach (var process in matches) process.Dispose(); }
                 }
                 return appeared;
             }
@@ -65,7 +62,7 @@ public static partial class WindowsTrayActions
             Read(); var present = HasActive(); publish(true, counter, present);
             while (true)
             {
-                await notifications.Events.Reader.ReadAsync(token);
+                await TrayWindowBatch.WaitForChangeAsync(notifications.Events.Reader, TimeProvider.System, token);
                 // Bounded channel merges native bursts. Removal alone never emits an execution opportunity.
                 var appeared = Read(); var active = HasActive();
                 if (appeared) counter = checked(counter + 1);
