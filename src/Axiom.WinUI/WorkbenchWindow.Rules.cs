@@ -8,6 +8,10 @@ namespace Axiom.WinUI;
 public sealed partial class WorkbenchWindow
 {
     private RuleListState ruleList = new();
+    private Action? updateRuleRows;
+    private bool CurrentRule(AutomationTask task) => !busy && !closed && !hidden && !editing && page == Page.Rules &&
+        status?.Tasks.Any(t => ReferenceEquals(t, task)) == true;
+
     private IEnumerable<string?> RuleNames(AutomationTask task) =>
         status is null ? [] : RuleListState.Names(task, ruleCollections, status);
 
@@ -89,20 +93,42 @@ public sealed partial class WorkbenchWindow
         };
         pageTools.Children.Add(BuildCollectionStrip()); pageTools.Children.Add(toolbar);
         if (collectionsError is not null) content.Children.Add(Text(collectionsError, 12, Amber));
-        if (!reachable || status?.DetectionAvailable != true)
-            content.Children.Add(Text(reachable ? "正在重新连接检测，恢复后会自动更新。" : "后台状态未确认，显示上次读取的内容。", 13, Amber));
+        var connectionWarning = Text(reachable ? "正在重新连接检测，恢复后会自动更新。" : "后台状态未确认，显示上次读取的内容。", 13, Amber);
+        content.Children.Add(connectionWarning);
         var cards = Column(0); content.Children.Add(Card(cards, Surface, 0));
-        search.TextChanged += (_, _) => { ruleList = ruleList with { Search = search.Text, Highlight = null }; ShowRules(); };
-        state.SelectionChanged += (_, _) => { ruleList = ruleList with { Filter = Math.Max(0, state.SelectedIndex), Highlight = null }; ShowRules(); };
+        var rows = new RuleRows<RuleRow>(status, ruleCollections, CreateRuleRow,
+            (row, info) => row.Update(info), row => cards.Children.Remove(row.Container));
+        Border? emptyCard = null;
+        var emptyFiltered = false;
+        Action update = ShowRules;
+        updateRuleRows = update;
+        search.TextChanged += (_, _) =>
+        {
+            if (!ReferenceEquals(updateRuleRows, update) || ruleList.Search == search.Text) return;
+            ruleList = ruleList with { Search = search.Text, Highlight = null };
+            ShowRules();
+        };
+        state.SelectionChanged += (_, _) =>
+        {
+            if (!ReferenceEquals(updateRuleRows, update) || state.SelectedIndex < 0 || ruleList.Filter == state.SelectedIndex) return;
+            ruleList = ruleList with { Filter = state.SelectedIndex, Highlight = null };
+            ShowRules();
+        };
         ShowRules();
         void ShowRules()
         {
             var filtered = ruleList.Filtered;
-            var visible = ruleList.Visible(status?.Tasks ?? [], ruleCollections, TaskStateLabel, RuleNames);
+            connectionWarning.Visibility = !reachable || status?.DetectionAvailable != true ? Visibility.Visible : Visibility.Collapsed;
+            var visible = rows.Refresh(ruleList, runStatesFailed ? [] : status?.RunStates ?? []);
             var collectionName = ruleCollections.Selected.Length == 0 ? "全部规则" : ruleCollections.Selected == RuleCollections.Unfiled ? "未分类" :
                 ruleCollections.Collections.FirstOrDefault(x => x.Id == ruleCollections.Selected)?.Name ?? "全部规则";
             pageSubtitle.Text = $"{collectionName} · {visible.Length} 条规则{applied}";
-            cards.Children.Clear();
+            if (emptyCard is not null)
+            {
+                if (visible.Length == 0 && emptyFiltered == filtered) return;
+                cards.Children.Remove(emptyCard);
+                emptyCard = null;
+            }
             if (visible.Length == 0)
             {
                 var empty = Column(8);
@@ -121,55 +147,65 @@ public sealed partial class WorkbenchWindow
                     start.Click += async (_, _) => await ChooseTaskTemplateAsync();
                     empty.Children.Add(start);
                 }
-                cards.Children.Add(new Border { Padding = new Thickness(24), Child = empty });
+                emptyFiltered = filtered;
+                emptyCard = new Border { Padding = new Thickness(24), Child = empty };
+                cards.Children.Add(emptyCard);
             }
-            foreach (var task in visible)
+            for (var index = 0; index < visible.Length; index++)
             {
-                var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(14, 9, 10, 9), MinHeight = 64 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.Children.Add(CategoryTile(FindCapability(task.Action, TaskCapabilityKind.Action)?.Category, 32));
-                var body = Column(3);
-                body.Children.Add(Preview(task.Title, 14, Ink, true));
-                var detection = task.DetectionExpression is null ? FindCapability(task.Detection, TaskCapabilityKind.Detection)?.Name ?? "检测暂不可用" : DetectionSummary(task);
-                var action = FindCapability(task.Action, TaskCapabilityKind.Action)?.Name ?? "动作暂不可用";
-                body.Children.Add(Preview(detection + "  →  " + action, 12, Muted));
-                if (!task.Paused && RunState(task) is { AutomaticallyPaused: true } runState)
-                    body.Children.Add(Text(runState.Reason ?? "等待运行条件满足", 12, Amber));
-                if (TaskStateLabel(task) == "状态未确认") body.Children.Add(Text("刷新以确认运行条件", 12, Amber));
-                var edit = new Button { Content = body, HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(0), BorderThickness = new Thickness(0),
-                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(edit, "编辑 " + task.Title);
-                edit.Click += (_, _) => SelectRule(task); Grid.SetColumn(edit, 1); row.Children.Add(edit);
-                var controls = Row(6); controls.VerticalAlignment = VerticalAlignment.Center;
-                var label = Text(TaskStateLabel(task), 12, task.Paused ? Muted : TaskStateLabel(task) == "已启用" ? Accent : Amber);
-                label.VerticalAlignment = VerticalAlignment.Center; controls.Children.Add(label);
-                var highlighted = task.Id == ruleList.Highlight;
-                var toggle = highlighted ? Action(task.Paused ? "启用" : "暂停") :
-                    RuleIconButton(task.Paused ? "\uE768" : "\uE769", (task.Paused ? "启用 " : "暂停 ") + task.Title);
-                if (highlighted) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, (task.Paused ? "启用 " : "暂停 ") + task.Title);
-                toggle.IsEnabled = reachable; toggle.Click += async (_, _) => await ToggleRuleAsync(task); controls.Children.Add(toggle);
-                var detail = DetectionSummary(task) + "\n" + Summary(task.Action, TaskCapabilityKind.Action);
-                if (task.RunConditions is { } gates)
-                {
-                    if (gates.Hdr != "any") detail += gates.Hdr == "off" ? "\n主屏 HDR 关闭时运行" : "\n主屏 HDR 开启时运行";
-                    if (gates.TimeWindow is { } allowed) detail += "\n" + TimeWindowLabel(allowed).Replace("接受新触发", "允许运行");
-                }
-                if (task.TimeWindow is { } window)
-                {
-                    detail += "\n" + TimeWindowLabel(window);
-                    if (status?.Observations.FirstOrDefault(o => o.TaskId == task.Id)?.Value is { } admission) detail += "\n" + admission;
-                }
-                controls.Children.Add(BuildRuleMenu(task, detail)); Grid.SetColumn(controls, 2); row.Children.Add(controls);
-                var item = new Border { Child = row, Background = highlighted ? Soft : Surface, BorderBrush = Line,
-                    BorderThickness = new Thickness(0, cards.Children.Count == 0 ? 0 : 1, 0, 0) };
-                item.PointerEntered += (_, _) => item.Background = Hover; item.PointerExited += (_, _) => item.Background = highlighted ? Soft : Surface;
-                cards.Children.Add(item);
+                var item = visible[index].Container;
+                var line = index == 0 ? 0 : 1;
+                if (item.BorderThickness.Top != line) item.BorderThickness = new Thickness(0, line, 0, 0);
+                if (index < cards.Children.Count && ReferenceEquals(cards.Children[index], item)) continue;
+                if (item.Parent is not null) cards.Children.Remove(item);
+                cards.Children.Insert(index, item);
             }
         }
     }
+
+    private sealed record RuleRow(Border Container, TextBlock Label, TextBlock Hint)
+    {
+        public void Update(RuleRowStatus state)
+        {
+            Label.Text = state.Label;
+            Label.Foreground = state.Label switch { "手动暂停" => Muted, "已启用" => Accent, _ => Amber };
+            Hint.Text = state.Hint ?? "";
+            Hint.Visibility = state.Hint is null ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
+
+    private RuleRow CreateRuleRow(AutomationTask task, bool highlighted)
+    {
+        var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(14, 9, 10, 9), MinHeight = 64 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(CategoryTile(FindCapability(task.Action, TaskCapabilityKind.Action)?.Category, 32));
+        var body = Column(3);
+        body.Children.Add(Preview(task.Title, 14, Ink, true));
+        var detection = task.DetectionExpression is null ? FindCapability(task.Detection, TaskCapabilityKind.Detection)?.Name ?? "检测暂不可用" : DetectionSummary(task);
+        var action = FindCapability(task.Action, TaskCapabilityKind.Action)?.Name ?? "动作暂不可用";
+        body.Children.Add(Preview(detection + "  →  " + action, 12, Muted));
+        var hint = Text("", 12, Amber);
+        body.Children.Add(hint);
+        var edit = new Button { Content = body, HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(0), BorderThickness = new Thickness(0),
+            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(edit, "编辑 " + task.Title);
+        edit.Click += (_, _) => { if (CurrentRule(task)) SelectRule(task); }; Grid.SetColumn(edit, 1); row.Children.Add(edit);
+        var controls = Row(6); controls.VerticalAlignment = VerticalAlignment.Center;
+        var label = Text("", 12, Muted);
+        label.VerticalAlignment = VerticalAlignment.Center; controls.Children.Add(label);
+        var toggle = highlighted ? Action(task.Paused ? "启用" : "暂停") :
+            RuleIconButton(task.Paused ? "\uE768" : "\uE769", (task.Paused ? "启用 " : "暂停 ") + task.Title);
+        if (highlighted) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, (task.Paused ? "启用 " : "暂停 ") + task.Title);
+        toggle.IsEnabled = reachable; toggle.Click += async (_, _) => { if (CurrentRule(task)) await ToggleRuleAsync(task); }; controls.Children.Add(toggle);
+        controls.Children.Add(BuildRuleMenu(task)); Grid.SetColumn(controls, 2); row.Children.Add(controls);
+        var item = new Border { Child = row, Background = highlighted ? Soft : Surface, BorderBrush = Line };
+        item.PointerEntered += (_, _) => item.Background = Hover; item.PointerExited += (_, _) => item.Background = highlighted ? Soft : Surface;
+        return new(item, label, hint);
+    }
+
     private async Task SaveAsync()
     {
         if (busy || closed) return;

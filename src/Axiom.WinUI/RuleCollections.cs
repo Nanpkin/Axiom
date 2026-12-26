@@ -110,6 +110,8 @@ internal sealed record RuleCollections(RuleCollection[] Collections, Dictionary<
         Selected = Selected == id ? "" : Selected
     };
 
+    public IEnumerable<RuleCollection> MoveTargets() => Collections.Prepend(new(Unfiled, "未分类"));
+
     public RuleCollections Move(string taskId, string id)
     {
         if (id != Unfiled && !Collections.Any(x => x.Id == id)) throw new ArgumentException("分类已不存在。");
