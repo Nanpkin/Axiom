@@ -8,7 +8,7 @@
 
 [AutomationProtocol](../../src/Axiom.Contracts/AutomationProtocol.cs) 的普通帧限制为 256 KiB。仅 `read`、`save` 和 `delete` 的完整任务快照回复在超限时使用 `snapshot-stream`。小回复保持原单帧格式。大回复先声明总字节数，再按同一管道顺序发送 256 KiB 的数据帧，末帧为剩余长度。总上限为 `(MaximumTasks + 8) × MaximumFrame`，当前 34 MiB。接收方核对请求 ID、操作对应的回复类型、版本、总长与每帧长度，完整解码后才接受结果。断流、错帧或不完整快照不能确认保存，不自动重发写入。四个程序入口一起更新。覆盖见 [TaskSnapshotRecoveryTests](../../tests/Axiom.Engine.Tests/TaskSnapshotRecoveryTests.cs)。
 
-`read-rule-activity` 由 Host 按规则 ID 过滤，再按活动游标分页。详情仍用 `read-activity-detail` 按活动 ID 读取。历史记录仅在有确切来源时携带规则 ID 和当时版本，旧记录不会因标题相同而归入新规则。详见[工作台活动记录](../product/workbench-ui.md#活动记录详情契约)。
+`read-rule-diagnostics` 按规则 ID 读取当前状态和关联活动，活动按游标分页。旧后台明确拒绝新操作或字段时，工作台可改用 `read-rule-activity` 只读关联活动。详情仍用 `read-activity-detail` 按活动 ID 读取。历史记录仅在有确切来源时携带规则 ID 和当时版本，旧记录不会因标题相同而归入新规则。详见[工作台活动记录](../product/workbench-ui.md#活动记录详情契约)。
 
 [配置备份与恢复](../user/configuration-backup.md) 使用独立的配置传输流程，文件上限 40 MiB。预览与确认共用同一连接，确认期限五分钟，停止后台并完成离线事务后才能回复恢复成功。
 
@@ -24,7 +24,7 @@ Service account、ACL 精确 SDDL、安装与身份验证 API 属后续安全里
 
 同一用户的不同Windows会话可以各自启动Host/Agent。Named Pipes名称是机器范围，当前7条端点(Automation、Provider、HDR Host/Agent、Shortcuts Agent、Status、RuleDraft)统一在SID后追加`-s{实际OS会话编号}`。编号默认读取当前进程，不能从请求正文选择目标会话；ACL、实际User SID、对端会话和角色校验继续执行，命名隔离不替代鉴权。
 
-整包更新四角色，不回退旧无会话端点、不因路由失败重发命令。数据仍共用当前用户原目录，不复制或迁移。Automation管理通道最多8个处理客户端，额外保留第9个监听实例；超额连接关闭后，后续客户端仍能正常接入。
+整包更新四角色，不回退旧无会话端点、不因路由失败重发命令。数据仍共用当前用户原目录，不复制或迁移。Host 的 Automation、HDR Host、Status 和 RuleDraft 四条管道各自最多同时处理 8 个客户端，另留第 9 个实例监听。满载时新连接会被关闭，请求不会排队。已有客户端退出后可以再次接入。停止时取消监听并等待在处理的连接结束。
 
 ## 消息与流量语义
 
