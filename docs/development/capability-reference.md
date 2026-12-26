@@ -102,7 +102,7 @@ USB类别通知：`WindowsSessionEvents` 注册USB接口GUID、处理接入/移�
 
 文件到达：`FileArrivalCapabilities`/`FileArrivalPlugin` 声明与事件编译，`FileArrivalCapabilityProvider` 提供计数和独立Unknown隔离；`FileArrivalSource` 按目录共享 `FileSystemWatcher`，只开FileName通知、非递归、固定一秒事件批次，无扫描或内容读取。`FileArrivalTests` 覆盖真实临时目录新建/重命名、按类型匹配、初始不补发、取消释放和16组合上限。
 
-完整插件注册入口为 `Infrastructure/BuiltInAutomationPlugins`，Host组合根与模板/导出检查共用；HDR仍走独立生命周期。完整摘要回归另并入HDR和合成设备选择，验证64 KiB、匿名字典上限与完整参数/组合保留。扩展任务包同时指向此入口和Agent注册。
+Host 和 Agent 的[生产注册入口与目录回归](extension-task-guide.md)也用于扩展任务包。HDR 保留独立生命周期。
 
 桌面提醒：`NotificationCapabilities` / `NotificationPlugin` / `NotificationCapabilityProvider` 使用通用动作链；`WindowsDesktopNotification` 以消息窗口、原生清理计时器和临时通知区图标完成一次请求，`BoundedNativeCommand` 拒绝并发且调用者超时不释放原生准入。`WindowsNotificationTests` 使用真实HWND和合成Shell验证生命周期，不声称真实通知显示。
 
@@ -124,7 +124,7 @@ Wi-Fi配置：`WifiProfileCapabilities/Plugin/CapabilityProvider` → `WindowsWi
 
 窗口移屏：`WindowMonitorCapabilities/Plugin/CapabilityProvider` → `WindowsWindowActions.MoveToMonitorAsync` → `WindowsWindowMonitor/WindowMonitorGeometry`；沿用窗口等待/恢复和完整路径/SID/会话/创建时间核验，实时主屏/上一屏/下一屏工作区中央80%，单屏切换跳过。`WindowMonitorTests`为拓扑/几何/参数纯逻辑，`WindowsWindowMonitorTests`为6项新增原生用例（f6de1bd已过CI）；与`WindowActionTests`共享原生窗口集合，不并行干扰。持久显示器身份/完整布局恢复未接通。
 
-单次锁屏：`SessionLockCapabilities/Plugin/CapabilityProvider` → `WindowsSessionLock` → `SessionLockOperation/SessionLockStateReader`；WTSInfoEx仅读连接与锁元数据，活动未锁定会话才请求`LockWorkStation`，5秒有界单准入与ReceiptOnly回执，不重试/解锁。`SessionLockTests`覆盖合成API、WTS头解析、保存/组合/时段及有界阻塞取消；不实际锁CI桌面。注册/导入依然走现有`BuiltInAutomationPlugins`、`GameHdrAgent`与`UsageAnalysis`。
+单次锁屏：`SessionLockCapabilities/Plugin/CapabilityProvider` → `WindowsSessionLock` → `SessionLockOperation/SessionLockStateReader`；WTSInfoEx仅读连接与锁元数据，活动未锁定会话才请求`LockWorkStation`，5秒有界单准入与ReceiptOnly回执，不重试/解锁。`SessionLockTests`覆盖合成API、WTS头解析、保存/组合/时段及有界阻塞取消；不实际锁CI桌面。
 
 普通亮度自动选择：旧`BuiltInBrightnessCapabilities/Adjust/Restore`的ID/schema/参数保持，经`BuiltInBrightnessCapabilityProvider(sid) → WindowsBuiltInBrightness/BuiltInBrightnessOperation`优先所有支持的活动内屏；Brightness类确定NotSupported/InvalidClass且未部分枚举，或确定无内屏目标时，复用`WindowsHardwareBrightness.SetOwned/AdjustOwned`主屏路径。其他查询/权限/未知、已找到内屏但方法/写入/读回失败不回退。Command一次准入10秒，沿用全局BrightnessNativeOwnership而不嵌套public硬件准入；restore首次通过共用Capture选择后端，关闭WMI临时资源后复用固定primary硬件Capture，之后不再选路。`BuiltInBrightnessTests`新增4项路由/未知/单准入/固定baseline与cleanup回归，相关模板改名自动选择且ID/字段不迁移。
 
@@ -160,7 +160,7 @@ Internet条件：`InternetConnectivityCapabilities → InternetConnectivityPlugi
 
 当前前台窗口布局：`ForegroundWindowLayoutCapabilities/Plugin/CapabilityProvider` → `WindowsForegroundWindowLayout` → `WindowsForegroundWindowCommand` → `ForegroundWindowLayoutOperation`。hotkey-only、布局字段，无exe或HWND输入；共享`WindowsWindowEvents(trackCaptureLifetime:true)`在捕获前订阅、一次Bind，`CapturedWindowLifetime`有界记录绑定前销毁和绑定后失效。固定HWND/PID/thread、进程句柄/创建时间/完整路径/SID/session，每次写前仍须前台；复用`RestoreNormalAsync`新增可选guard（旧默认不改）及`WindowLayoutGeometry`，3秒事件读回、`BoundedNativeCommand`5秒单准入/关停Drain。`ForegroundWindowLayoutTests`4项合成覆盖参数/严格导入、身份/前台/销毁、结果和取消，不操作真实窗口；暂停模板走已有编辑器与注册。
 
-共用注册/模板/严格导入在`BuiltInAutomationPlugins`、`GameHdrAgent`、`AutomationTemplates`、`UsageAnalysis`；当前相对亮度/任务栏一次指令、真实条件树UI/Host及八类.restore均已接通。四项既有注册用例覆盖严格导入/SQLite保存，硬件亮度追加方案/节能允许对编译，程序音频活动只准保持唤醒/安静通知。原64KiB全机器字段/允许对往返及已有压缩不变。
+模板和严格导入分别见 `AutomationTemplates` 与 `UsageAnalysis`。当前相对亮度/任务栏一次指令、真实条件树UI/Host及八类.restore均已接通。四项既有注册用例覆盖严格导入/SQLite保存，硬件亮度追加方案/节能允许对编译，程序音频活动只准保持唤醒/安静通知。原64KiB全机器字段/允许对往返及已有压缩不变。
 
 播放静音切换：`AudioPlaybackToggleCapabilities/Plugin/CapabilityProvider` → `WindowsAudioPlayback.Toggle` → `AudioPlaybackToggleOperation`。共用现有Commands/ApplyEndpoint，执行开始绑定eRender/eConsole端点；GetMute已知→反向SetMute→GetMute，不动音量/默认设备，未知不写、取消后不恢复。独立schema，排除EndpointMute/默认设备变化组合；Agent共享音频Drain。`AudioPlaybackToggleTests`4项合成注册/严格导入/暂停SQLite保存及模板、双向、失读/写拒绝/不一致和取消检查，不实际静音。
 

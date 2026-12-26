@@ -46,7 +46,9 @@ Request/Reply 负责配置与操作；Subscription/Delta 负责订阅；Snapshot
 
 0008 游戏 HDR 开发预览的宿主/Agent 两条专用本机 Pipe、会话身份、帧、限制和当前未验收边界见 [游戏 HDR contract](../development/game-hdr-preview-contracts.md)。它仅授权结构化游戏进程观察和指定显示器绝对 HDR 设置，不是通用 Agent 执行接口。
 
-2026-10-04 新增 `ProviderProtocol` 的会话能力管道 `axiom-providers-v1-{SID}-s{SessionId}`，由 Agent Provider 注册表分发；Host 负责 Engine 授权和调度。请求 `observe`（观察资源 + 必需能力 ID）/ `invoke`（版本化调用 + commandId + deadline），观察回复包含序号、完整初始快照与后续更新；输出资源不能冒充观察资源。仅本机 OS SID/同会话 Host 可调用，Agent 再校验参数。帧上限 256 KiB、请求读期限十秒、命令期限最多四十五秒、每观察最多 128 个资源；有界队列溢出断连，Host 置 Unknown，命令不自动重试。2026-10-06 将该通道改为最多 136 个异步客户端（128 条任务 + 观察/短读取余量），原生实例上限 137 含一个监听实例，避免在途等待阻塞其他规则；其他 Agent 管道仍维持原有实例限制。当前为显式注册内置模块，不是任意代码/外部 DLL 执行入口。
+`ProviderProtocol` 的会话管道为 `axiom-providers-v1-{SID}-s{SessionId}`。Host 负责授权、调度和声明所需能力，Agent 只接受同机同用户同会话的 Host，按[注册表](../../src/Axiom.SessionAgent/BuiltInSessionProviders.cs)分发并复核参数。最多 136 个客户端，另留 1 个监听实例。帧上限 256 KiB，请求读取期限 10 秒。`invoke` 包含版本化调用、命令 ID 和期限。普通命令期限上限 45 秒，已验证的程序启动与托盘动作按[协议](../../src/Axiom.Contracts/ProviderProtocol.cs)使用各自上限。未确认的命令不自动重试。
+
+`observe` 每次最多 128 个资源，先发完整快照，后续更新按序号发送。Agent 等待各来源首份快照最多 30 秒，Host 等待首帧最多 40 秒。每条观察流的队列最多 256 次更新，首份快照集齐前另可暂存 4096 个样本，空更新按 1 个计。超时或溢出时结束订阅并释放已启动的来源，Host 保留未知状态，不静默丢失触发事件。
 
 工作台 `AutomationProtocol` 支持 `read-groups/save-group/delete-group/scan-steam`；2026-10-05 新增 `read-steam-tool/save-steam-settings/refresh-steam-tool`。仍经过实际 User SID 与同会话核对，不接受 UI 指定 Steam 根目录或任意扫描路径。组写入和 Steam 设置各自携带预期版本；自动组禁止手工编辑/删除，保留名不能创建为手工组。工具设置最多 128 个合法 exe 文件名排除项，不接受路径。工具结果每页 64 个进程、最多 4096，后续页必须携带同一 scanId，结果变化拒绝拼接旧页；旧 scan-steam 安装项目分页最多 40、超大内容按序列化大小缩小，帧上限 256 KiB 不增加。新字段严格限定请求类型，Agent 快捷键通道拒绝这些字段。四入口一起更新，旧严格 AutomationProtocol 客户端不能读取新增字段，诊断工具需同步重编。
 

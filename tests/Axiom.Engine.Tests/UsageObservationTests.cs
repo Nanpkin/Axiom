@@ -23,6 +23,20 @@ public sealed class UsageObservationTests
         }
         return new([], compiler.Catalog, [.. modules.SelectMany(m => m.Combinations)], true, "ready", "", Now, [], CompositeDetectionVersion: 1);
     }
+    [Fact]
+    public void ExtensionTaskPointsAtProductionRegistriesAndExistingSourceFiles()
+    {
+        var package = UsageAnalysis.ExtensionTask(new(1, "synthetic", "extension", "示例", "示例行为"), Catalog());
+        using var document = JsonDocument.Parse(package);
+        var root = SmokeTests.FindRoot();
+        var entries = document.RootElement.GetProperty("entryPoints").EnumerateArray().Select(x => x.GetString()!).ToArray();
+        var contracts = document.RootElement.GetProperty("contracts").EnumerateArray().Select(x => x.GetString()!).ToArray();
+        Assert.Contains("src/Axiom.Infrastructure/BuiltInAutomationPlugins.cs", entries);
+        Assert.Contains("src/Axiom.SessionAgent/BuiltInSessionProviders.cs", entries);
+        Assert.Contains("docs/development/extension-task-guide.md", contracts);
+        Assert.All(entries.Concat(contracts), path => Assert.True(File.Exists(Path.Combine(root, path)), path));
+    }
+
     [Theory]
     [InlineData("maximized", "maximize")]
     [InlineData("left", "left")]
