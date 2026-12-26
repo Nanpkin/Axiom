@@ -254,6 +254,14 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
         token.ThrowIfCancellationRequested();
         lock (statusGate) return Task.FromResult(reader.Status(id, scope, observationReasons));
     }
+    internal RuleConditionReport? ReadRuleConditions(string id, long version, CancellationToken token)
+    {
+        lock (statusGate)
+        {
+            token.ThrowIfCancellationRequested();
+            return reader.Conditions(id, version);
+        }
+    }
     private async Task RefreshObservationAsync(bool freshBaseline = false)
     {
         var plan = engine.GetObservationPlan(); var resources = plan.References.Keys.Where(k => k.CapabilityId != GameModeCapabilities.State).Concat(GameProcessKeys()).Distinct().ToArray();

@@ -10,6 +10,10 @@
 
 `read-rule-diagnostics` 按规则 ID 读取当前状态和关联活动，活动按游标分页。旧后台明确拒绝新操作或字段时，工作台可改用 `read-rule-activity` 只读关联活动。详情仍用 `read-activity-detail` 按活动 ID 读取。历史记录仅在有确切来源时携带规则 ID 和当时版本，旧记录不会因标题相同而归入新规则。详见[工作台活动记录](../product/workbench-ui.md#活动记录详情契约)。
 
+工作台直接读取活动页，按首屏最大记录 ID 加一固定排他上界。向前或向后翻页沿用最初的页长，刷新时重新取最新页。历史游标只约束活动列表，规则状态和最近动作仍按每次请求时的结果显示。
+
+点击“查看组合条件”才发送 `read-rule-conditions`，带规则 ID 和当前版本。后台在同一引擎锁下读取输入、条件树和执行状态，按编辑器顺序返回 `rule-conditions` 单帧。只传逻辑、检测名称、三态、时段与联动标记及预定义的状态说明，不传资源键、参数、设备标识或原始错误。已删除、版本不符或不支持组合诊断时不提供报告。查询不推进计时、触发动作或改写历史。验证见[分页](../../tests/Axiom.Engine.Tests/ActivityNavigationTests.cs)和[组合诊断](../../tests/Axiom.Engine.Tests/CompositeDiagnosticTests.cs)。
+
 [配置备份与恢复](../user/configuration-backup.md) 使用独立的配置传输流程，文件上限 40 MiB。预览与确认共用同一连接，确认期限五分钟，停止后台并完成离线事务后才能回复恢复成功。
 
 ## 身份与授权

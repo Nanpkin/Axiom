@@ -19,10 +19,12 @@ public sealed partial class WorkbenchWindow
     private bool activityScrollToTop;
     private string? activityRuleId => activityNavigation.RuleId;
     private string? activityRuleTitle;
+    private bool activityComposite;
 
     private void ResetActivityFilter(AutomationTask? task = null)
     {
         activityNavigation = new(task?.Id); activityRuleTitle = task?.Title;
+        activityComposite = task?.DetectionExpression is not null;
         activityError = null;
         selectedActivity = null; activityDetail = null; activityRestoreScroll = false;
     }
@@ -56,6 +58,12 @@ public sealed partial class WorkbenchWindow
         body.Children.Add(Text(status.Detection + " · " + status.Execution, 15, Ink, true));
         AddResult("最近动作", page.LatestAction);
         AddResult("最近释放或恢复", page.LatestRelease);
+        if (activityComposite && activityRuleId is { } id && status.Version is long expected)
+        {
+            var inspect = Action("查看组合条件");
+            inspect.Click += async (_, _) => await ShowConditionsAsync(id, expected);
+            body.Children.Add(inspect);
+        }
         content.Children.Add(Card(body, Surface, 16));
 
         void AddResult(string label, RuleActivityResult? result)
@@ -65,6 +73,44 @@ public sealed partial class WorkbenchWindow
             body.Children.Add(Text(label + " · " + summary, 13,
                 result?.Level is ActivityLevel.Warning or ActivityLevel.Error ? Amber : Muted));
         }
+    }
+
+    private async Task ShowConditionsAsync(string id, long version)
+    {
+        if (busy || closed) return;
+        SetBusy(true);
+        try
+        {
+            var reply = await WorkbenchClient.RequestAsync(new(1, "read-rule-conditions", Guid.NewGuid().ToString("N"),
+                Id: id, ExpectedVersion: version));
+            if (closed || activityRuleId != id) return;
+            if (reply.Type != "rule-conditions" || reply.Conditions is not { } report ||
+                report.Status.Version != version || report.Rows.Length is < 1 or > TaskDetectionExpressionLimits.MaximumNodes)
+            {
+                ShowNotice("未取得当前版本的组合条件。请刷新规则库后重新查看，旧版后台可能不支持此功能。");
+                return;
+            }
+            var body = Column(10);
+            body.Children.Add(Text($"版本 {version} · {report.Status.ReadAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss} 读取", 13, Muted));
+            body.Children.Add(Text(report.Status.Detection + " · " + report.Status.Execution, 15, Ink, true));
+            if (report.InsideWindow is bool inside)
+                body.Children.Add(Text(inside ? "读取时在允许执行时段内。" : "读取时在允许执行时段外。", 13, Muted));
+            if (report.Follow) body.Children.Add(Text("此动作双向联动，条件不成立也有对应目标。未知时不选择目标。", 13, Muted));
+            body.Children.Add(Text("以下为当前输入，按编辑器顺序排列。时段、暂停或延迟仍会影响执行，无法据此还原历史触发原因。", 13, Muted));
+            foreach (var row in report.Rows)
+            {
+                if (row.Depth is < 0 or >= TaskDetectionExpressionLimits.MaximumDepth) throw new InvalidDataException();
+                var state = row.Value switch { TruthValue.True => "成立", TruthValue.False => "不成立", _ => "未知" };
+                var item = Text($"{row.Label} · {state}" + (row.Reason is null ? "" : $"（{row.Reason}）"),
+                    14, row.Value == TruthValue.Unknown ? Amber : Ink, row.Depth == 0);
+                item.Margin = new Thickness(18 * row.Depth, 0, 0, 0);
+                body.Children.Add(item);
+            }
+            await ShowDialogAsync(new ContentDialog { XamlRoot = shell.XamlRoot, Title = "组合条件", CloseButtonText = "关闭",
+                Content = new ScrollViewer { MaxHeight = 420, Content = body } });
+        }
+        catch (Exception) { ShowNotice("组合条件读取失败，请稍后重试。"); }
+        finally { SetBusy(false); }
     }
 
     private void BuildActivity()

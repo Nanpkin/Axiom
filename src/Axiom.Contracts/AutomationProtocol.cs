@@ -29,7 +29,11 @@ public sealed record AutomationMessage(int Version, string Type, string RequestI
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DetectionAvailable = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SnapshotBytes = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConfigurationTransfer? Configuration = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OutputDeviceChoice[]? OutputDevices = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OutputDeviceChoice[]? OutputDevices = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RuleConditionReport? Conditions = null);
+
+public sealed record RuleConditionReport(RuleStatus Status, bool? InsideWindow, bool Follow, RuleConditionRow[] Rows);
+public sealed record RuleConditionRow(int Depth, string Label, TruthValue Value, string? Reason);
 
 public sealed record LoginStartupStatus(bool Registered, bool CurrentLocation, bool LauncherAvailable, string? Error = null);
 
@@ -45,6 +49,15 @@ public static class AutomationProtocol
     public static void ValidateRequest(AutomationMessage request, DateTimeOffset now, bool shortcutAgent = false)
     {
         if (request.OutputDevices is not null) throw new InvalidDataException("输出设备列表只用于后台回执。");
+        if (request.Conditions is not null) throw new InvalidDataException("条件诊断只用于后台回执。");
+        if (request.Type == "read-rule-conditions")
+        {
+            if (shortcutAgent || !Guid.TryParseExact(request.Id, "D", out _) || request.ExpectedVersion is not > 0 ||
+                request.ActivityPageSize is not null || request.ActivityBeforeId is not null)
+                throw new InvalidDataException("规则条件请求无效。");
+            ValidateRequest(request with { Type = "read-activity", Id = null, ExpectedVersion = null }, now);
+            return;
+        }
         if (request.Type is "export-configuration" or "preview-configuration")
         {
             if (shortcutAgent || (request.Type == "export-configuration" ? request.Configuration is not null :
