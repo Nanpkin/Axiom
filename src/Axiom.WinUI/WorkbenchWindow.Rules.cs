@@ -198,6 +198,11 @@ public sealed partial class WorkbenchWindow
     private async Task ToggleRuleAsync(AutomationTask rule)
     {
         if (busy || closed) return;
+        if (rule.Paused && rule.Action.CapabilityId == OutputVolumeCapabilities.Set)
+        {
+            try { OutputVolumeCapabilities.Validate(rule.Action); }
+            catch (ArgumentException error) { ShowNotice(error.Message); return; }
+        }
         var warning = ActionWarning(rule.Action);
         if (!rule.Paused && !string.IsNullOrWhiteSpace(warning) &&
             !await ConfirmAsync("暂停这个任务？", warning, "暂停")) return;

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Axiom.Contracts;
 using Axiom.Domain;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -18,6 +19,8 @@ public sealed partial class WorkbenchWindow
             (f.Required && f.Group is null || v != f.DefaultValue)).Select(f =>
         {
             var value = invocation.Parameters[f.Id];
+            if (descriptor.Id == OutputVolumeCapabilities.Set && f.Id == OutputVolumeCapabilities.Field)
+                return f.Label + (OutputVolumeCapabilities.IsKey(value) ? "：已指定" : "：需重新选择");
             var label = f.Kind == TaskFieldKind.Boolean ? value == "true" ? "开" : "关" :
                 f.Kind is TaskFieldKind.TextList or TaskFieldKind.HotkeyList ? string.Join("、", value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(3)) :
                 f.Choices.FirstOrDefault(x => x.Value == value)?.Label ?? (f.Kind == TaskFieldKind.Resource ? "已选资源" :
@@ -226,6 +229,52 @@ public sealed partial class WorkbenchWindow
         body.Children.Add(parameters); ShowParameters(invocation);
         return string.IsNullOrWhiteSpace(title) ? new Border { Child = body } : Card(body);
     }
+    private void AddOutputDevices(StackPanel panel, string label, string? key, Action<string> changed)
+    {
+        var picker = new OutputDevicePicker(key);
+        var select = new ComboBox { Header = label, PlaceholderText = "读取列表后选择", IsEnabled = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch };
+        var read = Action("读取输出设备");
+        var hint = Text(picker.Status, 12, Muted);
+        panel.Children.Add(select);
+        panel.Children.Add(read);
+        panel.Children.Add(hint);
+        var updating = false;
+        select.SelectionChanged += (_, _) =>
+        {
+            if (updating || select.SelectedIndex < 0) return;
+            changed(picker.Select(select.SelectedIndex));
+            hint.Text = picker.Status;
+        };
+        read.Click += async (_, _) =>
+        {
+            if (busy || closed || !editing || !read.IsLoaded) return;
+            var id = editor.Id;
+            SetBusy(true);
+            try
+            {
+                hint.Text = "正在读取本机播放设备…";
+                try
+                {
+                    var result = await WorkbenchClient.RequestAsync(new(1, "read-output-devices", Guid.NewGuid().ToString("N")));
+                    picker.Refresh(result.Type == "output-devices" ? result.OutputDevices : null);
+                }
+                catch (Exception) { picker.Failed(); }
+                if (closed || !editing || page != Page.Rules || !read.IsLoaded || editor.Id != id ||
+                    editor.Action?.CapabilityId != OutputVolumeCapabilities.Set) return;
+                updating = true;
+                var labels = picker.Labels;
+                select.ItemsSource = labels;
+                select.SelectedIndex = picker.SelectedIndex;
+                select.IsEnabled = labels.Length > 0;
+                select.PlaceholderText = labels.Length > 0 ? "请选择" : "读取列表后选择";
+                read.Content = "刷新输出设备";
+                hint.Text = picker.Status;
+            }
+            finally { updating = false; SetBusy(false); }
+        };
+    }
+
     private void AddField(StackPanel host, TaskCapability descriptor, TaskInvocation invocation, TaskField field, Action<string, string>? changed = null)
     {
         var body = Column(6);
@@ -278,6 +327,9 @@ public sealed partial class WorkbenchWindow
             case TaskFieldKind.Boolean:
                 var toggle = new ToggleSwitch { Header = field.Label, IsOn = value == "true", OnContent = "开", OffContent = "关" };
                 toggle.Toggled += (_, _) => changed(field.Id, toggle.IsOn ? "true" : "false"); body.Children.Add(toggle); break;
+            case TaskFieldKind.Resource when descriptor.Id == OutputVolumeCapabilities.Set && field.Id == OutputVolumeCapabilities.Field:
+                AddOutputDevices(body, field.Label, value, key => changed(field.Id, key));
+                break;
             case TaskFieldKind.Choice:
             case TaskFieldKind.Resource:
                 var choices = field.Choices;

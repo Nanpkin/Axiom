@@ -297,6 +297,8 @@ internal sealed class TaskEditorState
         if (!Complete) throw new InvalidOperationException("请选择检测和动作，全部/任一组至少需两项，取反组恰好需一项。");
         var anchor = DetectionExpression is null ? Detection! : TaskDetectionExpressions.Validate(DetectionExpression)[0];
         RunConditions?.Validate();
+        if (Action!.CapabilityId == OutputVolumeCapabilities.Set)
+            OutputVolumeCapabilities.Validate(Action, allowUnbound: Paused || RequiresCopy);
         return new(Id, Version, Title.Trim(), Paused, anchor, Action!, SchemaVersion: RunConditions is not null ? 4 : Composite ? 3 : TimeWindow is null ? 1 : 2,
             TimeWindow: TimeWindow, DetectionExpression: DetectionExpression, RunConditions: RunConditions);
     }
