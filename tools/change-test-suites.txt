@@ -20,6 +20,8 @@ Axiom.Engine.Tests.OutputDevicePickerTests
 Axiom.Engine.Tests.RuleBehaviorSummaryTests
 Axiom.Engine.Tests.RuleEditingTests
 Axiom.Engine.Tests.TaskSnapshotRecoveryTests
+Axiom.Engine.Tests.AutomationTaskTests
+Axiom.Engine.Tests.SaveFrameTests
 Axiom.Engine.Tests.RuleCopyTests
 Axiom.Engine.Tests.RuleSearchTests
 Axiom.Engine.Tests.RuleCollectionsTests
@@ -27,6 +29,9 @@ Axiom.Engine.Tests.RuleRowsTests
 Axiom.Engine.Tests.SettingsDraftTests
 Axiom.Engine.Tests.ProcessGroupTests
 Axiom.Engine.Tests.GameModeTests
+Axiom.Engine.Tests.ProcessSubscriptionTests
+Axiom.Engine.Tests.PluginRuntimeTests
+Axiom.Engine.Tests.KeepAwakeTests
 Axiom.Engine.Tests.WorkbenchNavigationTests
 Axiom.Engine.Tests.ActivityNavigationTests
 Axiom.Engine.Tests.ActivityHistoryTests
@@ -35,3 +40,5 @@ Axiom.Engine.Tests.RuleDiagnosticTests
 Axiom.Engine.Tests.CompositeDetectionTests
 Axiom.Providers.Windows.Tests.ExternalDisplayProviderTests
 Axiom.Providers.Windows.Tests.CapabilityRegistrationTests
+Axiom.Providers.Windows.Tests.ProgramObservationTests
+Axiom.Providers.Windows.Tests.ObservationStreamTests
