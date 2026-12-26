@@ -11,6 +11,7 @@ public sealed class WindowsWindowEvents : IDisposable
 {
     private static readonly object Gate = new();
     private static Hub? shared;
+    private readonly Hub owner;
     internal readonly Channel<nint> Events;
     public ChannelReader<nint> Reader => Events.Reader;
     private readonly bool lifecycleOnly;
@@ -25,26 +26,32 @@ public sealed class WindowsWindowEvents : IDisposable
     public bool Failed => failed;
     private readonly Action<nint>? onDestroyed;
     private readonly bool requireCloakEvents;
-    public WindowsWindowEvents(bool lifecycleOnly = false, bool requireMinimizeEvents = false, bool trackCaptureLifetime = false, Action<nint>? onDestroyed = null, bool requireCloakEvents = false, bool mergeHints = false)
+    public WindowsWindowEvents(bool lifecycleOnly = false, bool requireMinimizeEvents = false, bool trackCaptureLifetime = false, Action<nint>? onDestroyed = null, bool requireCloakEvents = false, bool mergeHints = false, CancellationToken token = default)
     {
         // Long-lived setting leases need only a current-state hint; destruction still has its own latch.
         // Existing consumers retain their bounded edge queues and overflow failure behavior.
         Events = mergeHints ? Channel.CreateBounded<nint>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest }) : Channel.CreateBounded<nint>(256);
         this.onDestroyed = onDestroyed; this.requireCloakEvents = requireCloakEvents;
         this.lifecycleOnly = lifecycleOnly; captureLifetime = trackCaptureLifetime ? new() : null;
-        int? minimizeError = null, cloakError = null;
+        token.ThrowIfCancellationRequested();
         lock (Gate)
         {
-            shared ??= new Hub();
-            try { shared.Ready.Task.GetAwaiter().GetResult(); }
-            catch { shared = null; throw; }
-            shared.Clients.Add(this);
-            if (requireMinimizeEvents && !shared.MinimizeAvailable) minimizeError = shared.MinimizeError;
-            if (requireCloakEvents && !shared.CloakAvailable) cloakError = shared.CloakError;
+            if (shared?.Ready.Abandoned == true)
+            {
+                if (!shared.Stopped.Task.IsCompleted) throw new IOException("窗口通知源仍在清理。");
+                shared = null;
+            }
+            owner = shared ??= new Hub();
+            owner.Clients.Add(this);
         }
-        // Reject only the opt-in consumer; old presence/command subscriptions retain their working hook.
-        if (minimizeError.HasValue) { Dispose(); throw new Win32Exception(minimizeError.Value, "最小化窗口通知不可用，窗口状态检测未启动。"); }
-        if (cloakError.HasValue) { Dispose(); throw new Win32Exception(cloakError.Value, "窗口cloaking通知不可用，前台覆盖屏幕检测未启动。"); }
+        try
+        {
+            owner.Ready.Wait(token);
+            if (owner.Stopped.Task.IsCompleted) throw new IOException("窗口通知已停止。");
+            if (requireMinimizeEvents && !owner.MinimizeAvailable) throw new Win32Exception(owner.MinimizeError, "最小化窗口通知不可用，窗口状态检测未启动。");
+            if (requireCloakEvents && !owner.CloakAvailable) throw new Win32Exception(owner.CloakError, "窗口cloaking通知不可用，前台覆盖屏幕检测未启动。");
+        }
+        catch { Dispose(); throw; }
     }
     public void Dispose()
     {
@@ -53,18 +60,18 @@ public sealed class WindowsWindowEvents : IDisposable
         {
             if (disposed) return; disposed = true;
             Events.Writer.TryComplete();
-            shared!.Clients.Remove(this);
-            if (shared.Clients.Count != 0) return;
+            owner.Clients.Remove(this);
+            if (owner.Clients.Count != 0 || owner.Ready.Abandon()) return;
             // Do not join under Gate: the callback may be waiting for it.
-            last = shared; shared = null;
-            PostThreadMessage(last.ThreadId, 0x0012, 0, 0);
+            last = owner; shared = null;
+            if (!last.Stopped.Task.IsCompleted) PostThreadMessage(last.ThreadId, 0x0012, 0, 0);
         }
         last.Stopped.Task.Wait(TimeSpan.FromSeconds(5));
     }
     private sealed class Hub
     {
         internal readonly HashSet<WindowsWindowEvents> Clients = [];
-        internal readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly NotificationStartup Ready = new();
         internal readonly TaskCompletionSource Stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal uint ThreadId;
         internal bool MinimizeAvailable;
@@ -85,8 +92,7 @@ public sealed class WindowsWindowEvents : IDisposable
             var cloakHook = SetWinEventHook(0x8017, 0x8018, 0, callback, 0, 0, 0);
             CloakAvailable = cloakHook != 0;
             if (!CloakAvailable) CloakError = Marshal.GetLastWin32Error();
-            Ready.TrySetResult();
-            try { while (GetMessage(out _, 0, 0, 0) > 0) { } }
+            try { if (Ready.TrySetResult()) while (GetMessage(out _, 0, 0, 0) > 0) { } }
             finally { if (cloakHook != 0) UnhookWinEvent(cloakHook); if (minimizeHook != 0) UnhookWinEvent(minimizeHook); UnhookWinEvent(hook); lock (Gate) foreach (var client in Clients) { client.failed = true; client.Events.Writer.TryComplete(new IOException("窗口通知已停止。")); } Stopped.TrySetResult(); }
         }
         private void OnEvent(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time)

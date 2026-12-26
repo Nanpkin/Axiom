@@ -16,14 +16,14 @@ public sealed class WindowsWindowState : IWindowStateApi
     private readonly HashSet<string> names;
     public System.Threading.Channels.ChannelReader<nint> Events => source.Reader;
 
-    public WindowsWindowState(string[] selectedPaths)
+    public WindowsWindowState(string[] selectedPaths, CancellationToken token = default)
     {
         using var identity = WindowsIdentity.GetCurrent();
         using var process = Process.GetCurrentProcess();
         sid = identity.User?.Value ?? throw new UnauthorizedAccessException("无法核验当前用户身份。");
         session = checked((uint)process.SessionId);
         names = selectedPaths.Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.OrdinalIgnoreCase)!;
-        source = new WindowsWindowEvents(requireMinimizeEvents: true);
+        source = new WindowsWindowEvents(requireMinimizeEvents: true, token: token);
     }
     public void Dispose() => source.Dispose();
 

@@ -9,7 +9,7 @@ public static class WindowsPowerState
 {
     public static async Task ObserveAsync(string[] resources, Action<PowerStateValue[], bool> publish, CancellationToken token)
     {
-        using var events = new WindowsSessionEvents(powerOnly: true);
+        using var events = new WindowsSessionEvents(powerOnly: true, token: token);
         await PowerStateObservation.RunAsync(resources, events.Events, () => Read(token), publish, token, () => events.Failed);
     }
     public static PowerStateSnapshot Read(CancellationToken token)

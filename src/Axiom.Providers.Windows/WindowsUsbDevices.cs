@@ -12,7 +12,7 @@ public static class WindowsUsbDevices
     public static async Task ObserveAsync(string[] instances, Action<UsbDeviceValue[], bool> publish, CancellationToken token)
     {
         // The shared window registers this exact interface class before we enumerate its present instances.
-        using var events = new WindowsSessionEvents(usbOnly: true);
+        using var events = new WindowsSessionEvents(usbOnly: true, token: token);
         await UsbDeviceObservation.RunAsync(instances, events.Events, () => ReadPresentInstances(token), publish, token, () => events.Failed);
     }
     public static string[] ReadPresentInstances(CancellationToken token)

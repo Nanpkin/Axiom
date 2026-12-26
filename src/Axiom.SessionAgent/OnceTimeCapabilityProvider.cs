@@ -14,7 +14,7 @@ internal sealed class OnceTimeCapabilityProvider : ISessionCapabilityProvider
         WindowsSessionEvents? clock = null; var snapshotPublished = false;
         try
         {
-            clock = new WindowsSessionEvents(clockOnly: true);
+            clock = new WindowsSessionEvents(clockOnly: true, token: token);
             await OnceEventSource.RunAsync([.. specs.Keys], clock.ClockChanges, (snapshot, values) =>
             {
                 publish(new(snapshot, [.. values.Select(value => new ProviderSample(specs[value.Spec], StateQuality.Known,

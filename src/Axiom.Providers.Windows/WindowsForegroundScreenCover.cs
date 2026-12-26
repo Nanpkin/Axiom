@@ -25,15 +25,15 @@ public sealed class WindowsForegroundScreenCover : IForegroundScreenCoverSource
     private int failed, disposed;
     public ChannelReader<ForegroundCoverHint> Events => hints.Reader;
     public bool Failed => Volatile.Read(ref failed) != 0 || foreground.Failed || windows.Failed || displays.Failed;
-    public WindowsForegroundScreenCover()
+    public WindowsForegroundScreenCover(CancellationToken token = default)
     {
         using var identity = WindowsIdentity.GetCurrent(); using var process = Process.GetCurrentProcess();
         sid = identity.User?.Value ?? throw new UnauthorizedAccessException("无法核验当前用户身份。"); session = process.SessionId;
         // All sources exist before the first current-window read. No command admission or window changes.
-        windows = new(requireMinimizeEvents: true, onDestroyed: Destroyed, requireCloakEvents: true);
-        try { foreground = new(); }
+        windows = new(requireMinimizeEvents: true, onDestroyed: Destroyed, requireCloakEvents: true, token: token);
+        try { foreground = new(token); }
         catch { windows.Dispose(); throw; }
-        try { displays = new(displayOnly: true); }
+        try { displays = new(displayOnly: true, token: token); }
         catch { foreground.Dispose(); windows.Dispose(); throw; }
         pumps = [PumpForegroundAsync(), PumpWindowsAsync(), PumpDisplaysAsync()];
     }

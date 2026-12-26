@@ -15,7 +15,7 @@ internal sealed class ForegroundCapabilityProvider : ISessionCapabilityProvider
             !r.ResourceId.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || r.ResourceId.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0)) throw new ArgumentException("前台检测参数无效。");
         using var process = Process.GetCurrentProcess(); using var identity = WindowsIdentity.GetCurrent();
         var sid = identity.User?.Value ?? throw new UnauthorizedAccessException();
-        using var source = new WindowsForegroundEvents(); var first = true;
+        using var source = new WindowsForegroundEvents(token); var first = true;
         await foreach (var _ in source.Events.ReadAllAsync(token))
         {
             var path = WindowsForegroundIdentity.Resolve(WindowsForegroundEvents.ReadCurrent(), sid, process.SessionId);

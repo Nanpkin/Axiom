@@ -22,8 +22,8 @@ public static class WindowsUsageObservation
         await using var exitTracker = new ObservedProcessExitTracker((at, path) => publish(new(at, "process-exit", path)), lifetime.Token);
         if (exits) jobs.Add(exitTracker.Failure);
         using var source = starts || exits ? new WindowsProcessStartEvents([], observeAll: true) : null;
-        using var window = foreground ? new WindowsForegroundEvents() : null;
-        using var system = systemEvents ? new WindowsSessionEvents() : null;
+        using var window = foreground ? new WindowsForegroundEvents(token) : null;
+        using var system = systemEvents ? new WindowsSessionEvents(token: token) : null;
         using var audio = audioEvents ? new WindowsAudioEvents() : null;
         if (audio is not null) jobs.Add(Audio());
         if (system is not null) jobs.Add(System());

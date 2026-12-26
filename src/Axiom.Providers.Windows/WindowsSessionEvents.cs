@@ -31,11 +31,17 @@ public sealed class WindowsSessionEvents : IDisposable
     public ChannelReader<byte> ClockChanges => clocks.Reader;
     public bool Failed => failed;
     internal nint NotificationWindow => owner.Window;
-    public WindowsSessionEvents(bool clockOnly = false, bool usbOnly = false, bool powerOnly = false, bool displayOnly = false, bool screenPowerOnly = false, bool schemeOnly = false, bool saverOnly = false, bool presenceOnly = false, bool lockStateOnly = false)
+    public WindowsSessionEvents(bool clockOnly = false, bool usbOnly = false, bool powerOnly = false, bool displayOnly = false, bool screenPowerOnly = false, bool schemeOnly = false, bool saverOnly = false, bool presenceOnly = false, bool lockStateOnly = false, CancellationToken token = default)
     {
         this.clockOnly = clockOnly; this.usbOnly = usbOnly; this.powerOnly = powerOnly; this.displayOnly = displayOnly; this.screenPowerOnly = screenPowerOnly; this.schemeOnly = schemeOnly; this.saverOnly = saverOnly; this.presenceOnly = presenceOnly; this.lockStateOnly = lockStateOnly;
+        token.ThrowIfCancellationRequested();
         lock (Gate)
         {
+            if (shared?.Ready.Abandoned == true)
+            {
+                if (!shared.Stopped.Task.IsCompleted) throw new IOException("系统通知源仍在清理。");
+                shared = null;
+            }
             shared ??= new Hub(); owner = shared; owner.Clients.Add(this);
             // Registration's initial OS report may predate this lease. Replay
             // only the last real report/reset, atomically with joining Clients.
@@ -44,7 +50,7 @@ public sealed class WindowsSessionEvents : IDisposable
         // Do not block the gate while native subscription setup may deliver a callback.
         try
         {
-            owner.Ready.Task.GetAwaiter().GetResult();
+            owner.Ready.Wait(token);
             if (owner.Stopped.Task.IsCompleted) throw new IOException("系统通知源已停止。");
             if (powerOnly && !owner.PowerNotificationsAvailable) throw new IOException("无法订阅供电来源变化通知。");
             if (saverOnly && !owner.SaverNotificationsAvailable) throw new IOException("无法订阅Windows节能状态报告。");
@@ -63,6 +69,7 @@ public sealed class WindowsSessionEvents : IDisposable
             owner.Clients.Remove(this);
             if (owner.Clients.Count == 0)
             {
+                if (owner.Ready.Abandon()) return;
                 last = true;
                 if (ReferenceEquals(shared, owner)) shared = null;
                 if (!owner.Stopped.Task.IsCompleted && owner.Window != 0) PostMessage(owner.Window, 0x10, 0, 0);
@@ -73,7 +80,7 @@ public sealed class WindowsSessionEvents : IDisposable
     private sealed class Hub
     {
         internal readonly HashSet<WindowsSessionEvents> Clients = [];
-        internal readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly NotificationStartup Ready = new();
         internal readonly TaskCompletionSource Stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal nint Window;
         internal bool PowerNotificationsAvailable;
@@ -130,7 +137,7 @@ public sealed class WindowsSessionEvents : IDisposable
                 if (GetSystemPowerStatus(out var initial)) supply = initial.AcLine;
                 network = NetworkInterface.GetIsNetworkAvailable();
                 NetworkChange.NetworkAvailabilityChanged += NetworkChanged; networkSubscribed = true;
-                Ready.TrySetResult();
+                if (!Ready.TrySetResult()) return;
                 int result;
                 while ((result = GetMessage(out var message, 0, 0, 0)) > 0) { TranslateMessage(ref message); DispatchMessage(ref message); }
                 if (result < 0) throw new Win32Exception(Marshal.GetLastWin32Error());

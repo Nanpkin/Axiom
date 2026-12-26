@@ -16,7 +16,7 @@ internal sealed class ForegroundScreenCoverCapabilityProvider(Func<IForegroundSc
         IForegroundScreenCoverSource? source = null;
         try
         {
-            source = (connect ?? ConnectWindows)();
+            source = connect is null ? ConnectWindows(token) : connect();
             await ForegroundScreenCoverObservation.RunAsync(source, sample => publish(new(sample.Baseline,
                 [Sample(sample.Covers, sample.Covers.HasValue ? null : "无法核验当前前台窗口身份、可见边框或显示布局。") ])), token);
         }
@@ -29,10 +29,10 @@ internal sealed class ForegroundScreenCoverCapabilityProvider(Func<IForegroundSc
         finally { source?.Dispose(); }
         ProviderSample Sample(bool? value, string? reason) => new(resources[0], value.HasValue ? StateQuality.Known : StateQuality.Unknown, "axiom.bool", 1, Boolean: value, Reason: reason);
     }
-    private static IForegroundScreenCoverSource ConnectWindows()
+    private static IForegroundScreenCoverSource ConnectWindows(CancellationToken token)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("前台窗口覆盖屏幕检测需要Windows。");
-        return new WindowsForegroundScreenCover();
+        return new WindowsForegroundScreenCover(token);
     }
     public Task<(OutcomeStatus Status, string Reason)> InvokeAsync(TaskInvocation invocation, CancellationToken token) => throw new ArgumentException("前台窗口覆盖屏幕只能作为检测。");
 }
