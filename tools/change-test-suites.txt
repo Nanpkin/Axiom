@@ -23,6 +23,12 @@ Axiom.Engine.Tests.TaskSnapshotRecoveryTests
 Axiom.Engine.Tests.AutomationTaskTests
 Axiom.Engine.Tests.SaveFrameTests
 Axiom.Engine.Tests.RuleCopyTests
+Axiom.Engine.Tests.WorkbenchPresentationTests
+Axiom.Engine.Tests.GameHdrPersistenceTests
+Axiom.Engine.Tests.LocalUserPipeTests
+Axiom.Engine.Tests.HostLifecycleTests
+Axiom.Engine.Tests.LoginStartupTests
+Axiom.Engine.Tests.RuleDraftTests
 Axiom.Engine.Tests.RuleSearchTests
 Axiom.Engine.Tests.RuleCollectionsTests
 Axiom.Engine.Tests.RuleRowsTests
