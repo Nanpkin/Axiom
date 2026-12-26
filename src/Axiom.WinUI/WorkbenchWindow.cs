@@ -104,7 +104,7 @@ public sealed partial class WorkbenchWindow : Window
                 fade.Duration = TimeSpan.FromMilliseconds(160);
                 visual.StartAnimation("Opacity", fade);
             }
-            await RefreshAsync();
+            await route.RefreshOnActivationAsync(selectedActivity is not null, RefreshAsync, LoadActivityDetailAsync);
         };
         Render();
     }

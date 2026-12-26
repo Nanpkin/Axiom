@@ -39,6 +39,16 @@ public sealed class ActivityNavigationTests
             var second = Ids();
             Assert.Equal(filtered ? new long[] { 5, 3 } : [8, 7], second);
             store.Append([sample, sample]);
+            var route = new WorkbenchNavigation();
+            route.Open(Page.Activity);
+            var details = 0;
+            await route.RefreshOnActivationAsync(true,
+                () => nav.ReadAsync(ActivityMove.Refresh, 64, Send),
+                () => { details++; return Task.CompletedTask; });
+            Assert.Equal(1, details);
+            Assert.Equal(2, sends);
+            Assert.True(nav.HasNewer);
+            Assert.Equal(second, Ids());
             await nav.ReadAsync(ActivityMove.Older, 60, Send);
             var third = Ids();
             Assert.Equal(filtered ? new long[] { 1 } : [6, 5], third);
@@ -54,7 +64,9 @@ public sealed class ActivityNavigationTests
             await nav.ReadAsync(ActivityMove.Newer, 1, Send);
             Assert.Equal(first, Ids());
             Assert.False(nav.HasNewer);
-            await nav.ReadAsync(ActivityMove.Refresh, 3, Send);
+            await route.RefreshOnActivationAsync(false,
+                () => nav.ReadAsync(ActivityMove.Refresh, 3, Send),
+                () => throw new InvalidOperationException("列表页不应请求详情。"));
             Assert.Equal(filtered ? new long[] { 12, 11, 9 } : [12, 11, 10], Ids());
             store.ClearBefore(now.AddSeconds(1));
             await nav.ReadAsync(ActivityMove.Older, 1, Send);
