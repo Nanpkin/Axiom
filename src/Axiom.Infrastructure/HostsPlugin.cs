@@ -10,9 +10,13 @@ public sealed class HostsPlugin : IAutomationPlugin
     public string Id => "axiom.hosts";
     public IEnumerable<ITaskDetectionCompiler> Detections => [];
     public IEnumerable<ITaskActionCompiler> Actions => [new HostsTaskAction()];
-    // Use every currently registered public detection, including state/composite leaves.
-    public ImmutableArray<TaskCombination> Combinations => [.. BuiltInAutomationPlugins.CreateWithoutHosts()
-        .SelectMany(p => p.Detections).Select(d => d.Descriptor.Id).Distinct().Select(d => new TaskCombination(d, HostsCapabilities.Update))];
+    public HostsPlugin() : this(BuiltInAutomationPlugins.CreateWithoutHosts()) { }
+
+    // Build once from the same catalog as the host, including game mode and state leaves.
+    internal HostsPlugin(IEnumerable<IAutomationPlugin> modules) =>
+        Combinations = [.. modules.SelectMany(p => p.Detections).Select(d => d.Descriptor.Id)
+            .Distinct(StringComparer.Ordinal).Select(id => new TaskCombination(id, HostsCapabilities.Update))];
+    public ImmutableArray<TaskCombination> Combinations { get; }
     public IEnumerable<CapabilityBinding> Bindings => [new(new(HostsCapabilities.Update, TaskInvocationCommands.Schema, new("axiom.bool", 1),
         ScopeKind.Session, false, true, false, ExecutionLocation.Service, "administrator-fixed-system-hosts", true, "available", true,
         TimeSpan.FromSeconds(90), true, ConcurrencyScope.Capability, RetryCategory.Never, ConfirmationSource.ReceiptOnly, EventFidelity.EdgeSensitive,
