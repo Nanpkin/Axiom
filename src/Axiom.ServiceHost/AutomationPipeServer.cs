@@ -38,6 +38,7 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
             AutomationMessage? request = null;
             var authorized = false;
+            var mutationCommitted = false;
             try
             {
                 request = await AutomationProtocol.ReadAsync(pipe, deadline.Token);
@@ -45,7 +46,9 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                 pipe.RunAsClient(() => actualSid = WindowsIdentity.GetCurrent().User?.Value);
                 if (actualSid != sid) throw new UnauthorizedAccessException("访问被拒绝。");
                 GameHdrPipePeer.RequireSameSession(pipe, request.Type == "restore-shortcuts" ? "Axiom.SessionAgent.exe" : null);
-                AutomationProtocol.ValidateRequest(request, DateTimeOffset.UtcNow);
+                if (request.Type == "save-stream")
+                    request = await AutomationProtocol.ReadSaveAsync(pipe, request, deadline.Token);
+                else AutomationProtocol.ValidateRequest(request, DateTimeOffset.UtcNow);
                 authorized = true;
                 if (request.Type is "export-configuration" or "preview-configuration")
                 {
@@ -204,11 +207,13 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                     if (existing is not null && !ReferenceEquals(existing, backend))
                         throw new InvalidOperationException("更换执行适配器需要新建任务，原任务不会被覆盖。");
                     saved = await backend.SaveAsync(request.Task!, deadline.Token);
+                    mutationCommitted = true;
                 }
                 if (request.Type == "delete")
                 {
                     var owner = await router.FindOwnerAsync(request.Id!, deadline.Token) ?? throw new InvalidOperationException("任务已不存在。");
                     await owner.DeleteAsync(request.Id!, request.ExpectedVersion!.Value, deadline.Token);
+                    mutationCommitted = true;
                 }
                 if (request.Type == "shutdown")
                 {
@@ -221,6 +226,8 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
+                // A failed receipt cannot turn a committed change into a rejection. Close the pipe so the UI rechecks.
+                if (mutationCommitted) return;
                 if (authorized && request?.Type is "save-game-mode" or "save" or "delete" or "save-shortcut" or "delete-shortcut" or "set-startup" or "shutdown" or "save-group" or "delete-group" or "save-steam-settings" or "refresh-steam-tool" or "save-tray-tool" or "run-tray-tool")
                     engine.RecordActivity(new(DateTimeOffset.UtcNow, "操作", "操作未完成", error.Message, ActivityLevel.Error,
                         request.Task?.Title));

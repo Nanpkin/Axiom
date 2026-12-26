@@ -61,6 +61,41 @@ public sealed class ConfigurationBackupTests
     }
 
     [Fact]
+    public async Task SingleTaskLimitMatchesExportPreviewAndRebindingAfterOfflineRestore()
+    {
+        using var source = new Fixture();
+        using var target = new Fixture();
+        var compiler = new AutomationTaskCompiler(true, true);
+        compiler.Register(new ProcessRunningTaskDetection());
+        compiler.Register(new OutputVolumeTaskAction());
+        foreach (var pair in new OutputVolumePlugin().Combinations) compiler.RegisterCombination(pair);
+        void Validate(AutomationTask task) => compiler.Compile(task, "test", ResourceScope.Machine);
+
+        const int reserve = 18 + 1 + 64 - 15; // version, enabling and replacing "needs-selection"
+        var task = SaveFrameTests.LargeTask(AutomationProtocol.MaximumTaskBytes - reserve);
+        using (var store = new SqliteAutomationTaskStore(source.FilePath("tasks")))
+            await store.SaveAsync(task with { Version = 0 }, default);
+        var bytes = source.Backup.Export();
+        target.Backup.ApplyOffline(target.Backup.Preview(bytes, Validate));
+        using (var store = new SqliteAutomationTaskStore(target.FilePath("tasks")))
+        {
+            var restored = Assert.Single(await store.ListAsync());
+            var rebound = restored with { Paused = false, Action = OutputVolumeTests.Action(new string('A', 64)) };
+            AutomationProtocol.RequireTaskCapacity(rebound);
+            Validate(rebound);
+            var saved = await store.SaveAsync(rebound, default);
+            Assert.Equal(2, saved.Version);
+            await store.SaveAsync(saved with { Title = saved.Title + "x" }, default);
+        }
+        Assert.Throws<InvalidDataException>(() => target.Backup.Export());
+        var oversized = System.Text.Json.Nodes.JsonNode.Parse(bytes)!;
+        oversized["Tasks"]![0]!["Title"] = task.Title + "x";
+        Assert.Throws<InvalidDataException>(() => target.Backup.Preview(JsonSerializer.SerializeToUtf8Bytes(oversized), Validate));
+        await Assert.ThrowsAsync<TaskSubmissionException>(() => AutomationProtocol.WriteSaveAsync(Stream.Null,
+            new(1, "save", "test", DateTimeOffset.UtcNow.AddSeconds(10), Task: task with { Title = task.Title + "x" }), default));
+    }
+
+    [Fact]
     public async Task OutputDeviceBindingsAreLocalAndRestoreRequiresExplicitReselection()
     {
         using var source = new Fixture(); using var target = new Fixture();

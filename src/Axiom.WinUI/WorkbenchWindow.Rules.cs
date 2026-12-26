@@ -333,6 +333,10 @@ public sealed partial class WorkbenchWindow
             if (leaveEditor) route.CompleteEditor();
             Render(); ShowNotice(message, true);
         }
+        catch (TaskSubmissionException error)
+        {
+            if (!Stale()) ShowNotice(error.Message);
+        }
         catch (Exception)
         {
             if (Stale()) return;

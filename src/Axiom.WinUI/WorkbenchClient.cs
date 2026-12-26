@@ -34,7 +34,9 @@ internal static class WorkbenchClient
         var shutdown = request.Type == "shutdown";
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token); timeout.CancelAfter(TimeSpan.FromSeconds(shutdown ? 40 : 13));
         await pipe.ConnectForUserAsync(3000, timeout.Token);
-        await AutomationProtocol.WriteAsync(pipe, request with { DeadlineUtc = DateTimeOffset.UtcNow.AddSeconds(shutdown ? 40 : 12) }, timeout.Token);
+        request = request with { DeadlineUtc = DateTimeOffset.UtcNow.AddSeconds(shutdown ? 40 : 12) };
+        if (request.Type == "save") await AutomationProtocol.WriteSaveAsync(pipe, request, timeout.Token);
+        else await AutomationProtocol.WriteAsync(pipe, request, timeout.Token);
         return await AutomationProtocol.ReadResponseAsync(pipe, request, timeout.Token);
     }
 }

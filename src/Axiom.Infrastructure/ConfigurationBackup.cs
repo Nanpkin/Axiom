@@ -40,6 +40,7 @@ public sealed partial class ConfigurationBackup(string directory)
     {
         var source = Read();
         RequireKnownLocalTasks(source.Tasks);
+        foreach (var task in source.Tasks) AutomationProtocol.RequireTaskCapacity(task);
         // Only redact the portable archive. The in-memory concurrency check still covers the real binding.
         return Encode(source with { Tasks = [.. source.Tasks.Select(RemoveOutputBinding)] });
     }
@@ -145,8 +146,7 @@ public sealed partial class ConfigurationBackup(string directory)
                     .SetItem("settings", JsonSerializer.Serialize(settings with { Enabled = false, Version = paused.Version })) } };
             }
             else validateTask(paused);
-            if (JsonSerializer.SerializeToUtf8Bytes(paused, Strict).Length > AutomationProtocol.MaximumFrame)
-                throw new InvalidDataException("单条任务超过容量。");
+            AutomationProtocol.RequireTaskCapacity(paused);
             return paused;
         }).ToArray();
         var compiler = GameHdrTasks.CreateCompiler();

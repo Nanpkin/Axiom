@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -30,7 +31,11 @@ public sealed record AutomationMessage(int Version, string Type, string RequestI
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SnapshotBytes = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConfigurationTransfer? Configuration = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OutputDeviceChoice[]? OutputDevices = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RuleConditionReport? Conditions = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RuleConditionReport? Conditions = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SaveBytes = null);
+
+// Raised only on the client before the task body could reach the host.
+public sealed class TaskSubmissionException(string message) : InvalidOperationException(message);
 
 public sealed record RuleConditionReport(RuleStatus Status, bool? InsideWindow, bool Follow, RuleConditionRow[] Rows);
 public sealed record RuleConditionRow(int Depth, string Label, TruthValue Value, string? Reason);
@@ -40,14 +45,17 @@ public sealed record LoginStartupStatus(bool Registered, bool CurrentLocation, b
 public static class AutomationProtocol
 {
     public const int MaximumFrame = 262144;
-    // One request frame per stored task, plus the saved task, legacy HDR data, catalog and observations.
-    public const int MaximumSnapshotBytes = (AutomationTaskLimits.MaximumTasks + 8) * MaximumFrame;
+    public const int MaximumTaskBytes = MaximumFrame + 2048;
+    public const int MaximumSaveBytes = MaximumTaskBytes + 2048;
+    // 128 plugin tasks, a saved copy, 32 independent HDR rules, observations and the capability catalog.
+    public const int MaximumSnapshotBytes = 40 * 1024 * 1024;
     public static string PipeName(string sid, int? sessionId = null) => SessionPipeName.Create("axiom-tasks-v1-", sid, sessionId);
     // Local UTF-8 pipe payloads need no ASCII-only escaping; retain the same frame bound and strict reader.
     private static readonly JsonSerializerOptions Options = new() { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         TypeInfoResolver = AutomationJson.CreateResolver(), Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
     public static void ValidateRequest(AutomationMessage request, DateTimeOffset now, bool shortcutAgent = false)
     {
+        if (request.SaveBytes is not null) throw new InvalidDataException("保存分帧字段无效。");
         if (request.OutputDevices is not null) throw new InvalidDataException("输出设备列表只用于后台回执。");
         if (request.Conditions is not null) throw new InvalidDataException("条件诊断只用于后台回执。");
         if (request.Type == "read-rule-conditions")
@@ -168,7 +176,62 @@ public static class AutomationProtocol
         if (request.Type == "save-tray-tool") Axiom.Contracts.TrayTool.Validate(request.TraySettings!);
         if (request.Type == "save" && (request.Task!.Id == BrightnessWheelTool.TaskId || request.Task.Detection.CapabilityId == BrightnessWheelTool.Trigger) || request.Type == "delete" && request.Id == BrightnessWheelTool.TaskId)
             throw new InvalidDataException("请在工具箱中管理亮度滚轮工具。");
-        if (request.Type == "save") TaskDetectionExpressions.ValidateTask(request.Task!);
+        if (request.Type == "save")
+        {
+            TaskDetectionExpressions.ValidateTask(request.Task!);
+            RequireTaskCapacity(request.Task!);
+        }
+    }
+
+    // Reserve room for a future version, enabling and reselecting an output after a portable restore.
+    public static void RequireTaskCapacity(AutomationTask task)
+    {
+        var size = JsonSerializer.SerializeToUtf8Bytes(task with { Version = long.MaxValue, Paused = false }, Options).Length;
+        if (task.Action.CapabilityId == OutputVolumeCapabilities.Set &&
+            task.Action.Parameters.GetValueOrDefault(OutputVolumeCapabilities.Field) == OutputVolumeCapabilities.Unbound)
+            size += 64 - OutputVolumeCapabilities.Unbound.Length;
+        if (size > MaximumTaskBytes) throw new InvalidDataException("单条任务超过容量，请缩短内容或减少选择的程序。");
+    }
+
+    public static async Task WriteSaveAsync(Stream stream, AutomationMessage request, CancellationToken token)
+    {
+        if (request.Type != "save" || request.Task is null) throw new InvalidDataException("保存请求无效。");
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(request, Options);
+        if (bytes.Length <= MaximumFrame)
+        {
+            await WriteFrameAsync(stream, bytes, token);
+            return;
+        }
+        try
+        {
+            ValidateRequest(request, DateTimeOffset.UtcNow);
+            if (bytes.Length > MaximumSaveBytes) throw new InvalidDataException("保存请求过大，请缩短任务内容。");
+        }
+        catch (InvalidDataException error) { throw new TaskSubmissionException(error.Message); }
+
+        // Old hosts reject the new header. Never send the body without explicit support.
+        await WriteAsync(stream, new(1, "save-stream", request.RequestId, request.DeadlineUtc, SaveBytes: bytes.Length), token);
+        if (await ReadAsync(stream, token) != new AutomationMessage(1, "save-ready", request.RequestId))
+            throw new TaskSubmissionException("后台未接受大任务，请一起更新工作台和后台。");
+        await WriteChunksAsync(stream, bytes, token);
+    }
+
+    // Called by the Host only after checking the pipe peer and with its original read timeout.
+    public static async Task<AutomationMessage> ReadSaveAsync(Stream stream, AutomationMessage header, CancellationToken token)
+    {
+        if (header.Type != "save-stream" || header.SaveBytes is not int total || total <= MaximumFrame || total > MaximumSaveBytes)
+            throw new InvalidDataException("保存分帧声明无效。");
+        ValidateRequest(header with { Type = "read-tray-tool", SaveBytes = null }, DateTimeOffset.UtcNow);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var remaining = header.DeadlineUtc!.Value - DateTimeOffset.UtcNow;
+        if (remaining <= TimeSpan.Zero) throw new InvalidDataException("保存请求已过期。");
+        deadline.CancelAfter(remaining);
+        await WriteAsync(stream, new(1, "save-ready", header.RequestId), deadline.Token);
+        var request = await ReadChunksAsync(stream, total, deadline.Token);
+        if (request.Type != "save" || request.RequestId != header.RequestId || request.DeadlineUtc != header.DeadlineUtc)
+            throw new InvalidDataException("保存请求与分帧声明不匹配。");
+        ValidateRequest(request, DateTimeOffset.UtcNow);
+        return request;
     }
     public static Task WriteAsync(Stream stream, AutomationMessage message, CancellationToken token) =>
         WriteFrameAsync(stream, JsonSerializer.SerializeToUtf8Bytes(message, Options), token);
@@ -196,12 +259,70 @@ public static class AutomationProtocol
     // One request per ordered pipe. Split a single immutable reply, never re-read changing task data between frames.
     public static async Task WriteSnapshotAsync(Stream stream, AutomationMessage reply, CancellationToken token)
     {
-        if (reply.Snapshot is null || reply.Type is not ("snapshot" or "saved" or "deleted") || reply.SnapshotBytes is not null)
+        if (reply.Snapshot is null || reply.Type is not ("snapshot" or "saved" or "deleted") || reply.SnapshotBytes is not null || reply.SaveBytes is not null)
             throw new InvalidDataException("任务快照无效。");
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(reply, Options);
-        if (bytes.Length > MaximumSnapshotBytes) throw new InvalidDataException("任务快照超过总容量。");
-        if (bytes.Length > MaximumFrame)
-            await WriteAsync(stream, new(1, "snapshot-stream", reply.RequestId, SnapshotBytes: bytes.Length), token);
+        using var snapshot = new SnapshotFrames();
+        await JsonSerializer.SerializeAsync(snapshot, reply, Options, token);
+        if (snapshot.Length > MaximumFrame)
+            await WriteAsync(stream, new(1, "snapshot-stream", reply.RequestId, SnapshotBytes: (int)snapshot.Length), token);
+        foreach (var frame in snapshot.Frames)
+            await WriteFrameAsync(stream, frame, token);
+    }
+
+    // Keep one bounded set of frames, not both the serializer's growing buffer and a full byte[] copy.
+    private sealed class SnapshotFrames : Stream
+    {
+        // Avoid retaining up to 40 MiB on every slow pipe. Small replies never acquire a slot.
+        private static readonly SemaphoreSlim largeReplies = new(2, 2);
+        private bool large;
+        private readonly List<byte[]> pages = [];
+        private int size;
+        public IEnumerable<ReadOnlyMemory<byte>> Frames => pages.Select((page, index) =>
+            (ReadOnlyMemory<byte>)page.AsMemory(0, Math.Min(MaximumFrame, size - index * MaximumFrame)));
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken token) =>
+            WriteAsync(buffer.AsMemory(offset, count), token).AsTask();
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+        {
+            if (data.Length > MaximumSnapshotBytes - size) throw new InvalidDataException("任务快照超过总容量。");
+            if (!large && size + data.Length > 4 * MaximumFrame)
+            {
+                await largeReplies.WaitAsync(cancellationToken);
+                large = true;
+            }
+            while (!data.IsEmpty)
+            {
+                var offset = size % MaximumFrame;
+                if (offset == 0) pages.Add(ArrayPool<byte>.Shared.Rent(MaximumFrame));
+                var count = Math.Min(data.Length, MaximumFrame - offset);
+                data.Span[..count].CopyTo(pages[^1].AsSpan(offset));
+                data = data[count..];
+                size += count;
+            }
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                foreach (var page in pages) ArrayPool<byte>.Shared.Return(page, clearArray: true);
+                pages.Clear();
+                if (large) { large = false; largeReplies.Release(); }
+            }
+            base.Dispose(disposing);
+        }
+        public override long Length => size;
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Position { get => size; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private static async Task WriteChunksAsync(Stream stream, byte[] bytes, CancellationToken token)
+    {
         for (var offset = 0; offset < bytes.Length; offset += MaximumFrame)
             await WriteFrameAsync(stream, bytes.AsMemory(offset, Math.Min(MaximumFrame, bytes.Length - offset)), token);
     }
@@ -209,21 +330,26 @@ public static class AutomationProtocol
     public static async Task<AutomationMessage> ReadResponseAsync(Stream stream, AutomationMessage request, CancellationToken token)
     {
         var reply = await ReadAsync(stream, token);
-        if (reply.Version != 1 || reply.RequestId != request.RequestId) throw new InvalidDataException("回执标识不匹配。");
+        if (reply.SaveBytes is not null || reply.Version != 1 || reply.RequestId != request.RequestId) throw new InvalidDataException("回执标识不匹配。");
         if (reply.Type != "snapshot-stream" && reply.SnapshotBytes is null) return reply;
         var expected = request.Type switch { "read" => "snapshot", "save" => "saved", "delete" => "deleted", _ => null };
         if (expected is null || reply.Type != "snapshot-stream" || reply.SnapshotBytes is not int total ||
             total <= MaximumFrame || total > MaximumSnapshotBytes) throw new InvalidDataException("任务快照分帧声明无效。");
+        var result = await ReadChunksAsync(stream, total, token);
+        if (result.Snapshot is null || result.Version != 1 || result.Type != expected || result.RequestId != request.RequestId ||
+            result.SnapshotBytes is not null || result.SaveBytes is not null) throw new InvalidDataException("任务快照回执不匹配。");
+        return result;
+    }
+
+    private static async Task<AutomationMessage> ReadChunksAsync(Stream stream, int total, CancellationToken token)
+    {
         var bytes = new byte[total];
         for (var offset = 0; offset < total; offset += MaximumFrame)
         {
             var length = await ReadLengthAsync(stream, token);
-            if (length != Math.Min(MaximumFrame, total - offset)) throw new InvalidDataException("任务快照分帧长度无效。");
+            if (length != Math.Min(MaximumFrame, total - offset)) throw new InvalidDataException("分帧长度无效。");
             await stream.ReadExactlyAsync(bytes.AsMemory(offset, length), token);
         }
-        var result = JsonSerializer.Deserialize<AutomationMessage>(bytes, Options);
-        if (result?.Snapshot is null || result.Version != 1 || result.Type != expected || result.RequestId != request.RequestId ||
-            result.SnapshotBytes is not null) throw new InvalidDataException("任务快照回执不匹配。");
-        return result;
+        return JsonSerializer.Deserialize<AutomationMessage>(bytes, Options) ?? throw new InvalidDataException("分帧内容为空。");
     }
 }

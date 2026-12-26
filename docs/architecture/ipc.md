@@ -6,7 +6,9 @@
 
 ## 工作台任务快照与活动
 
-[AutomationProtocol](../../src/Axiom.Contracts/AutomationProtocol.cs) 的普通帧限制为 256 KiB。仅 `read`、`save` 和 `delete` 的完整任务快照回复在超限时使用 `snapshot-stream`。小回复保持原单帧格式。大回复先声明总字节数，再按同一管道顺序发送 256 KiB 的数据帧，末帧为剩余长度。总上限为 `(MaximumTasks + 8) × MaximumFrame`，当前 34 MiB。接收方核对请求 ID、操作对应的回复类型、版本、总长与每帧长度，完整解码后才接受结果。断流、错帧或不完整快照不能确认保存，不自动重发写入。四个程序入口一起更新。覆盖见 [TaskSnapshotRecoveryTests](../../tests/Axiom.Engine.Tests/TaskSnapshotRecoveryTests.cs)。
+[AutomationProtocol](../../src/Axiom.Contracts/AutomationProtocol.cs) 普通帧上限 256 KiB。只有超出单帧的工作台 `save` 请求可走 `save-stream`。Host 核对连接身份、会话、请求 ID、期限及长度并回复 `save-ready` 后，工作台才发送完整请求。总上限 260 KiB，首帧 256 KiB，末帧严格匹配余量。Host 在原读取时限和请求期限内接收，重新核对操作、版本、ID、期限和所有字段，沿用原权限、任务编译和版本检查。保存、备份导出与预览共用单条插件任务 258 KiB 预算，计入最长版本、启用和重新绑定输出设备所需的空间。见 [SaveFrameTests](../../tests/Axiom.Engine.Tests/SaveFrameTests.cs)。
+
+`read`、`save`、`delete` 的完整快照回复超出单帧时使用 `snapshot-stream`。按同一管道顺序发送，校验请求 ID、回复类型、版本、总长和每帧长度。快照最多 40 MiB，含 128 条插件任务、保存回执、32 条独立 HDR 规则、目录与观测。Host 同时最多为两个超过 1 MiB 的快照继续分配帧并发送，取消或结束后清零归还。旧端不支持大保存请求或超过旧上限的回复，请一起更新四个入口。已提交后回执失败直接断流，界面提示核对结果，不自动重发。见 [TaskSnapshotRecoveryTests](../../tests/Axiom.Engine.Tests/TaskSnapshotRecoveryTests.cs)。
 
 `read-rule-diagnostics` 按规则 ID 读取当前状态和关联活动，活动按游标分页。旧后台明确拒绝新操作或字段时，工作台可改用 `read-rule-activity` 只读关联活动。详情仍用 `read-activity-detail` 按活动 ID 读取。历史记录仅在有确切来源时携带规则 ID 和当时版本，旧记录不会因标题相同而归入新规则。详见[工作台活动记录](../product/workbench-ui.md#活动记录详情契约)。
 
