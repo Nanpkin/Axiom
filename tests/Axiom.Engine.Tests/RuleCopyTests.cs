@@ -27,6 +27,43 @@ public sealed class RuleCopyTests
         [new(Running.Id, Restore.Id), new(Screen.Id, Restore.Id), new(Running.Id, Volume.Id)],
         true, "", "", DateTimeOffset.UnixEpoch, [], 1, 1);
 
+    [Theory]
+    [InlineData(127, 32, false, true)]
+    [InlineData(128, 1, false, false)]
+    [InlineData(128, 31, true, true)]
+    [InlineData(1, 32, true, false)]
+    public void CopyChecksOnlyTheSelectedBackendAndKeepsInputOnRejection(int plugins, int gameRules, bool hdr, bool allowed)
+    {
+        var plugin = Source();
+        var game = GameHdrTasks.FromLegacy(new(Guid.NewGuid().ToString("D"), 1, "Game", "game.exe", "display", true, true));
+        var catalog = Catalog(plugin);
+        var hdrAction = new HdrTaskAction().Descriptor;
+        catalog = catalog with
+        {
+            Tasks = [plugin, game,
+                .. Enumerable.Range(1, plugins - 1).Select(_ => plugin with { Id = Guid.NewGuid().ToString("D") }),
+                .. Enumerable.Range(1, gameRules - 1).Select(_ => game with { Id = Guid.NewGuid().ToString("D") })],
+            Capabilities = [.. catalog.Capabilities, hdrAction],
+            Combinations = [.. catalog.Combinations, new(Running.Id, hdrAction.Id)]
+        };
+        var editor = new TaskEditorState { Title = "未保存" };
+        var source = hdr ? game : plugin;
+        void Copy() => editor.LoadPausedCopy(source, catalog, RuleCollections.Empty);
+        if (allowed)
+        {
+            Copy();
+            Assert.True(editor.Paused);
+            Assert.NotEqual(source.Id, editor.Id);
+            Assert.Equal(source.Action, editor.Build().Action);
+        }
+        else
+        {
+            var error = Assert.Throws<ArgumentException>(Copy);
+            Assert.Contains(hdr ? "32" : "128", error.Message);
+            Assert.Equal("未保存", editor.Title);
+        }
+    }
+
     [Fact]
     public void CopyKeepsTreeRecoveryAndClassificationWithoutWritingOriginal()
     {

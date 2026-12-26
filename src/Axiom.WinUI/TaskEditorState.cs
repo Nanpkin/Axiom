@@ -36,8 +36,11 @@ internal sealed class TaskEditorState
     {
         source = snapshot.Tasks.FirstOrDefault(t => t.Id == source.Id && t.Version == source.Version && t.Version > 0) ??
             throw new ArgumentException("原规则已变化，请刷新后重试。");
-        if (snapshot.Tasks.Length >= AutomationTaskLimits.MaximumTasks)
-            throw new ArgumentException("规则数量已达上限。");
+        // The merged list omits some toolbox tasks. Only reject a visibly full backend here.
+        var hdr = source.Action.CapabilityId == "display.hdr";
+        var visible = snapshot.Tasks.Count(t => (t.Action.CapabilityId == "display.hdr") == hdr);
+        if (visible >= (hdr ? GameHdrProtocol.MaximumRules : AutomationTaskLimits.MaximumTasks))
+            throw new ArgumentException(WorkbenchPresentation.TaskLimitMessage(hdr));
         var leaves = TaskDetectionExpressions.ValidateTask(source);
         source.TimeWindow?.Validate();
         if (IsToolTask(source) || leaves.Any(d => d.CapabilityId is MinecraftTool.Launch or BrightnessWheelTool.Trigger or TrayTool.Trigger))

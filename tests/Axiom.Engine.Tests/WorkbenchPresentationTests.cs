@@ -14,6 +14,16 @@ public sealed class WorkbenchPresentationTests
         Assert.Equal(advice, WorkbenchPresentation.SaveError(advice));
         Assert.DoesNotContain("SQLite", WorkbenchPresentation.SaveError("SQLite failure"));
     }
+    [Theory]
+    [InlineData("最多保存 32 条游戏规则。 ", "HDR 规则已达 32")]
+    [InlineData("最多保存 128 个扩展任务。", "工具任务也占用名额")]
+    public void CapacityRejectionIdentifiesTheFullStoreEvenWhenToolTasksAreHidden(string error, string expected)
+    {
+        var advice = WorkbenchPresentation.SaveError(error);
+        Assert.Contains(expected, advice);
+        Assert.Contains("当前输入已保留", advice);
+    }
+
     [Fact]
     public void ErrorsHideDeveloperDetailsAndKeepRecoveryInstructions()
     {

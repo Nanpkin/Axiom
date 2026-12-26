@@ -115,7 +115,7 @@ public sealed partial class ConfigurationBackup(string directory)
 
     private static Archive Prepare(Archive input, Archive local, Action<AutomationTask> validateTask)
     {
-        if (input.Format != 1 || input.Tasks.Length > AutomationTaskLimits.MaximumTasks || input.Hdr.Length > 32 ||
+        if (input.Format != 1 || input.Tasks.Length > AutomationTaskLimits.MaximumTasks || input.Hdr.Length > GameHdrProtocol.MaximumRules ||
             input.Drafts.Length > 64 || input.Groups.Length > ProcessGroups.MaximumGroups || input.Shortcuts.Length > KeyboardShortcuts.MaximumBindings)
             throw new InvalidDataException("备份版本或配置数量不受支持。");
         static void Unique(IEnumerable<string> ids)
