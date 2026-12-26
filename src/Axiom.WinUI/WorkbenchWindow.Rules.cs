@@ -8,9 +8,52 @@ namespace Axiom.WinUI;
 public sealed partial class WorkbenchWindow
 {
     private RuleListState ruleList = new();
-    private IEnumerable<string?> RuleNames(AutomationTask task) => TaskDetections(task)
-        .Select(d => FindCapability(d, TaskCapabilityKind.Detection)?.Name)
-        .Append(FindCapability(task.Action, TaskCapabilityKind.Action)?.Name);
+    private IEnumerable<string?> RuleNames(AutomationTask task) =>
+        status is null ? [] : RuleListState.Names(task, ruleCollections, status);
+
+    private Button BuildTypeFilters(out string applied)
+    {
+        var button = Action("类型筛选");
+        var menu = new MenuFlyout();
+        button.Flyout = menu;
+        var labels = new List<string>();
+        var tasks = status?.Tasks ?? [];
+        Add("条件", TaskCapabilityKind.Detection, ruleList.DetectionId,
+            tasks.SelectMany(RuleListState.Detections).Select(d => d.CapabilityId));
+        Add("动作", TaskCapabilityKind.Action, ruleList.ActionId, tasks.Select(t => t.Action.CapabilityId));
+        void Add(string name, TaskCapabilityKind kind, string? selected, IEnumerable<string> ids)
+        {
+            var used = ids.ToHashSet(StringComparer.Ordinal);
+            var choices = (status?.Capabilities ?? []).Where(c => c.Kind == kind && used.Contains(c.Id))
+                .OrderBy(c => c.Name, StringComparer.CurrentCulture).ToArray();
+            if (selected is not null)
+                labels.Add(name + "：" + (choices.FirstOrDefault(c => c.Id == selected)?.Name ?? "类型不可用"));
+            var group = new MenuFlyoutSubItem { Text = "按" + name + "筛选" };
+            Option(null, "全部" + name);
+            foreach (var choice in choices) Option(choice.Id, choice.Name);
+            menu.Items.Add(group);
+            void Option(string? id, string text)
+            {
+                var item = new ToggleMenuFlyoutItem { Text = text, IsChecked = selected == id };
+                item.Click += (_, _) =>
+                {
+                    ruleList = kind == TaskCapabilityKind.Detection
+                        ? ruleList with { DetectionId = id, Highlight = null }
+                        : ruleList with { ActionId = id, Highlight = null };
+                    Render();
+                };
+                group.Items.Add(item);
+            }
+        }
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var clear = new MenuFlyoutItem { Text = "清除关键词、状态和类型筛选" };
+        clear.Click += (_, _) => { ruleList = new(); Render(); };
+        menu.Items.Add(clear);
+        if (labels.Count > 0) button.Content = $"类型筛选 ({labels.Count})";
+        applied = string.Concat(labels.Select(label => " · " + label));
+        return button;
+    }
+
     private void BuildRules()
     {
         LoadRuleCollections();
@@ -19,12 +62,14 @@ public sealed partial class WorkbenchWindow
         toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var search = new TextBox { PlaceholderText = "搜索规则、条件或动作", Text = ruleList.Search, MaxLength = 200, MinWidth = 120 };
+        var search = new TextBox { PlaceholderText = "搜索规则、程序、分类、条件或动作", Text = ruleList.Search, MaxLength = 200, MinWidth = 120 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "查找规则");
+        ToolTipService.SetToolTip(search, "按规则名称、程序文件名、分类、条件或动作名称查找，不搜索目录或启动参数。");
         toolbar.Children.Add(search);
         var actions = Row(6);
         var state = new ComboBox { ItemsSource = RuleListState.States, SelectedIndex = ruleList.Filter, MinWidth = 112 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(state, "规则状态筛选"); actions.Children.Add(state);
+        actions.Children.Add(BuildTypeFilters(out var applied));
         var add = Action("＋ 新建", true); add.MinHeight = 34; add.Padding = new Thickness(12, 5, 12, 5); add.IsEnabled = status is not null;
         add.Click += (_, _) => SelectRule(null); actions.Children.Add(add);
         var more = RuleIconButton("\uE712", "规则库选项"); var menu = new MenuFlyout(); more.Flyout = menu;
@@ -37,7 +82,7 @@ public sealed partial class WorkbenchWindow
         actions.Children.Add(more); Grid.SetColumn(actions, 1); toolbar.Children.Add(actions);
         toolbar.SizeChanged += (_, _) =>
         {
-            var narrow = toolbar.ActualWidth < 500;
+            var narrow = toolbar.ActualWidth < 600;
             Grid.SetColumnSpan(search, narrow ? 2 : 1);
             Grid.SetRow(actions, narrow ? 1 : 0); Grid.SetColumn(actions, narrow ? 0 : 1);
             Grid.SetColumnSpan(actions, narrow ? 2 : 1);
@@ -47,24 +92,30 @@ public sealed partial class WorkbenchWindow
         if (!reachable || status?.DetectionAvailable != true)
             content.Children.Add(Text(reachable ? "正在重新连接检测，恢复后会自动更新。" : "后台状态未确认，显示上次读取的内容。", 13, Amber));
         var cards = Column(0); content.Children.Add(Card(cards, Surface, 0));
-        search.TextChanged += (_, _) => { ruleList = new(search.Text, ruleList.Filter); ShowRules(); };
-        state.SelectionChanged += (_, _) => { ruleList = new(ruleList.Search, Math.Max(0, state.SelectedIndex)); ShowRules(); };
+        search.TextChanged += (_, _) => { ruleList = ruleList with { Search = search.Text, Highlight = null }; ShowRules(); };
+        state.SelectionChanged += (_, _) => { ruleList = ruleList with { Filter = Math.Max(0, state.SelectedIndex), Highlight = null }; ShowRules(); };
         ShowRules();
         void ShowRules()
         {
-            var filtered = !string.IsNullOrWhiteSpace(ruleList.Search) || ruleList.Filter != 0;
+            var filtered = ruleList.Filtered;
             var visible = ruleList.Visible(status?.Tasks ?? [], ruleCollections, TaskStateLabel, RuleNames);
             var collectionName = ruleCollections.Selected.Length == 0 ? "全部规则" : ruleCollections.Selected == RuleCollections.Unfiled ? "未分类" :
                 ruleCollections.Collections.FirstOrDefault(x => x.Id == ruleCollections.Selected)?.Name ?? "全部规则";
-            pageSubtitle.Text = $"{collectionName} · {visible.Length} 条规则";
+            pageSubtitle.Text = $"{collectionName} · {visible.Length} 条规则{applied}";
             cards.Children.Clear();
             if (visible.Length == 0)
             {
                 var empty = Column(8);
-                empty.Children.Add(Text(status?.Tasks.Length is > 0 ? "这里还没有规则" : "让日常自动一点", 20, Ink, true));
-                empty.Children.Add(Text(filtered ? "换个关键词或状态筛选试试。" :
+                empty.Children.Add(Text(filtered ? "没有匹配的规则" : status?.Tasks.Length is > 0 ? "这里还没有规则" : "让日常自动一点", 20, Ink, true));
+                empty.Children.Add(Text(filtered ? "请调整关键词或筛选条件。清除筛选会保留当前分类。" :
                     ruleCollections.Selected.Length > 0 ? "在这里新建规则，或从“全部”中将已有规则移到这个分类。" : "新建一条规则，或从常用场景开始。", 13, Muted));
-                if (!filtered && reachable && status is not null)
+                if (filtered)
+                {
+                    var reset = Action("清除筛选");
+                    reset.Click += (_, _) => { ruleList = new(); Render(); };
+                    empty.Children.Add(reset);
+                }
+                else if (reachable && status is not null)
                 {
                     var start = Action("从常用场景创建");
                     start.Click += async (_, _) => await ChooseTaskTemplateAsync();
@@ -156,7 +207,7 @@ public sealed partial class WorkbenchWindow
         pageScrollToTop = !keepDraft;
         var message = $"已保存“{saved.Title}” · {state}。";
         if (failed) message += "分类未保存，可在全部规则中找到此任务。";
-        if (previous.Filter != ruleList.Filter || previous.Search != ruleList.Search) message += "已清除隐藏此任务的筛选。";
+        if (previous with { Highlight = saved.Id } != ruleList) message += "已清除隐藏此任务的筛选。";
         if (keepDraft) message += "之后的修改仍在编辑器中，尚未保存。";
         Render();
         ShowNotice(message, !failed && state != "状态未确认" && !keepDraft);

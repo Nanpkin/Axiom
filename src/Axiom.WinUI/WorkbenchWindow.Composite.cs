@@ -8,17 +8,6 @@ namespace Axiom.WinUI;
 public sealed partial class WorkbenchWindow
 {
     private bool EditorCanSave => editor.CanSave(status);
-    private static IEnumerable<TaskInvocation> TaskDetections(AutomationTask task)
-    {
-        if (task.DetectionExpression is null) return [task.Detection];
-        return Leaves(task.DetectionExpression);
-        static IEnumerable<TaskInvocation> Leaves(TaskDetectionExpression node)
-        {
-            if (node.Kind == "leaf" && node.Invocation is not null) yield return node.Invocation;
-            if (!node.Children.IsDefault)
-                foreach (var child in node.Children) foreach (var leaf in Leaves(child)) yield return leaf;
-        }
-    }
     private string DetectionSummary(AutomationTask task)
     {
         if (task.DetectionExpression is null) return Summary(task.Detection, TaskCapabilityKind.Detection);
