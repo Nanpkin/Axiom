@@ -181,6 +181,9 @@ public sealed class TrayToolTests
         {
             await using var provider = new Provider(sid, monitorReady: false);
             using var activity = new AutomationFixture();
+            using var history = new SqliteActivityStore(Path.Combine(directory, "activity.db"));
+            await using var journal = new ActivityJournal(history);
+            activity.Engine.ConfigureActivityHistory(journal, "owner");
             using var store = new SqliteAutomationTaskStore(Path.Combine(directory, "tasks.db"));
             await using var runtime = new PluginTaskRuntime(Plugins, store, sid, activity.Engine, () => 1);
             await runtime.InitializeAsync();
@@ -218,9 +221,18 @@ public sealed class TrayToolTests
             Assert.Equal(before.LastStatus, runtime.ReadTrayTool().LastStatus);
             await next.Update(1, true);
             var uncertain = await provider.NextCall();
-            uncertain.Complete(OutcomeStatus.Unknown, "unconfirmed");
+            const string summary = "完成 0 个，失败 1 个，未确认 1 个。";
+            const string detail = summary + "\n\n【失败】权限不足。\n【未确认】只返回折叠区位置。";
+            uncertain.Complete(OutcomeStatus.Unknown, detail);
             await Until(() => runtime.ReadTrayTool().LastStatus == OutcomeStatus.Unknown);
             Assert.Contains(listening, runtime.ReadTrayTool().State);
+            Assert.Equal(summary, runtime.ReadTrayTool().LastResult);
+            var page = await activity.Engine.ReadActivityAsync("owner", null, 1, default, TrayTool.TaskId, true);
+            Assert.Equal("托盘隐藏未确认", page.LatestAction!.Title);
+            Assert.Equal(ActivityLevel.Warning, page.LatestAction.Level);
+            Assert.Equal(settings.Version, page.LatestAction.Version);
+            Assert.Equal(detail, (await activity.Engine.ReadActivityDetailAsync("owner", page.LatestAction.RecordId, default))!.Event.Detail);
+            Assert.Equal(3, provider.Calls);
             var paused = await runtime.SaveTrayToolAsync(settings with { Enabled = false }, default);
             Assert.DoesNotContain(listening, paused.State);
             Assert.Contains("已关闭", paused.State);

@@ -11,6 +11,9 @@ public sealed record ProgramControlResult(bool Success, string Reason)
 {
     public bool Skipped { get; init; }
     public bool TrayHiddenConfirmed { get; init; }
+    // A hide was accepted but the shell supplied no conclusive readback.
+    // This is neither a confirmed hide nor permission to replay the batch.
+    public bool TrayHideUnconfirmed { get; internal init; }
 }
 
 [SupportedOSPlatform("windows")]

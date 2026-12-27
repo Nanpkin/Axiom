@@ -15,6 +15,12 @@ internal sealed class TrayCapabilityProvider : ISessionCapabilityProvider
         var wait = TimeSpan.FromSeconds((double)TrayCapabilities.Number(invocation, "waitSeconds"));
         var result = await WindowsProgramBatch.ExecuteAsync(paths, (path, cancellation) => invocation.CapabilityId == TrayCapabilities.Show
             ? WindowsTrayActions.ShowAsync(path, wait, cancellation) : WindowsTrayActions.HideAsync(path, wait, cancellation), token);
-        return (result.Success ? OutcomeStatus.Succeeded : OutcomeStatus.Failed, result.Reason);
+        return (Status(invocation.CapabilityId, result), result.Reason);
     }
+
+    // Window-once rules can retry explicit failures. A batch with any unconfirmed
+    // hide must not repeat writes, even if another target failed conclusively.
+    internal static OutcomeStatus Status(string capability, ProgramControlResult result) =>
+        capability == TrayCapabilities.Hide && result.TrayHideUnconfirmed ? OutcomeStatus.Unknown :
+        result.Success ? OutcomeStatus.Succeeded : OutcomeStatus.Failed;
 }

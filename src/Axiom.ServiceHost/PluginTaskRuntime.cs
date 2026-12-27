@@ -159,10 +159,14 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
             await ProviderProtocol.WriteAsync(pipe, new(1, "invoke", id, command.Deadline, Invocation: invocation, CommandId: command.CommandId), timeout.Token);
             var response = await ProviderProtocol.ReadAsync(pipe, timeout.Token);
             if (response.Version != 1 || response.Type != "result" || response.RequestId != id || response.CommandId != command.CommandId ||
-                response.Status is not (OutcomeStatus.Succeeded or OutcomeStatus.Failed or OutcomeStatus.Rejected) || string.IsNullOrWhiteSpace(response.Reason))
+                response.Status is not (OutcomeStatus.Succeeded or OutcomeStatus.Failed or OutcomeStatus.Rejected) &&
+                    !(invocation.CapabilityId == TrayCapabilities.Hide && response.Status == OutcomeStatus.Unknown) ||
+                string.IsNullOrWhiteSpace(response.Reason))
                 throw new InvalidDataException("Provider 回执无效。");
             await CompleteWindowAttemptsAsync(attempts, response.Status.Value);
-            RecordCommand(invocation.CapabilityId is TrayCapabilities.Hide or TrayCapabilities.Show
+            if (response.Status == OutcomeStatus.Unknown)
+                RecordCommand("托盘隐藏未确认", response.Reason, ActivityLevel.Warning);
+            else RecordCommand(invocation.CapabilityId is TrayCapabilities.Hide or TrayCapabilities.Show
                 ? response.Status == OutcomeStatus.Succeeded ? "托盘检查完成" : "托盘处理未完成"
                 : response.Status == OutcomeStatus.Succeeded ? "自动化动作已完成" : "自动化动作未完成", response.Reason,
                 response.Status == OutcomeStatus.Succeeded ? ActivityLevel.Success : ActivityLevel.Error);
