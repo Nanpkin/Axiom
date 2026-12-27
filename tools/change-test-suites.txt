@@ -44,6 +44,15 @@ Axiom.Engine.Tests.ActivityHistoryTests
 Axiom.Engine.Tests.CompositeDiagnosticTests
 Axiom.Engine.Tests.RuleDiagnosticTests
 Axiom.Engine.Tests.CompositeDetectionTests
+Axiom.Engine.Tests.SharedTrayGuidTests
+Axiom.Engine.Tests.TrayWindowBatchTests
+Axiom.Engine.Tests.TrayConfirmationTests
+Axiom.Engine.Tests.TrayToolTests
+Axiom.Engine.Tests.ExecutionTests.FollowUsesKnownFalseAtStartupAndNeverTreatsUnknownAsFalse
+Axiom.Engine.Tests.BluetoothDeviceTests
+Axiom.Engine.Tests.RestoreSwitchTests
+Axiom.Engine.Tests.WindowsTrayFollowDiagnosticsTests
+Axiom.Engine.Tests.WindowsConditionRestoreRuntimeTests
 Axiom.Providers.Windows.Tests.ExternalDisplayProviderTests
 Axiom.Providers.Windows.Tests.CapabilityRegistrationTests
 Axiom.Providers.Windows.Tests.ProgramObservationTests
