@@ -314,7 +314,7 @@ public static partial class WindowsTrayActions
 
     internal static async Task<ProgramControlResult> SetVisibilityAsync(string path, (nint Window, uint Id, Guid Guid)[] candidates,
         List<Process> matches, bool visible, WindowsTrayEvents notifications, CancellationToken token, Action? verify = null,
-        bool removeOnUnconfirmedHide = false)
+        bool removeOnUnconfirmedHide = false, Action? verifySharedGuidRemoval = null)
     {
         using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token); confirmation.CancelAfter(TimeSpan.FromSeconds(3));
         var desired = visible ? IconVisibility.Visible : IconVisibility.Hidden;
@@ -396,8 +396,13 @@ public static partial class WindowsTrayActions
                     if (candidate.Guid != Guid.Empty)
                     {
                         var owners = ReadRegistrations().Where(r => r.Guid == candidate.Guid).ToArray();
-                        if (matches.Count != 1 || owners.Length == 0 || owners.Any(r => !r.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
+                        if (owners.Length == 0 || owners.Any(r => !r.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
                             throw new IOException("原 GUID 图标的程序归属未确认，未移除注册。");
+                        if (matches.Count != 1)
+                        {
+                            if (verifySharedGuidRemoval is null) throw new IOException("未确认共享图标的重建目标。");
+                            verifySharedGuidRemoval();
+                        }
                     }
                     var identity = new IconData { Size = (uint)Marshal.SizeOf<IconData>(), Window = candidate.Window,
                         Id = candidate.Id, Guid = candidate.Guid, Flags = candidate.Guid == Guid.Empty ? 0u : 32u, Tip = "", Info = "", Title = "" };

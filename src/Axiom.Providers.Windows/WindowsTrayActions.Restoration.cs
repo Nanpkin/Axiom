@@ -42,12 +42,7 @@ public static partial class WindowsTrayActions
 
     private static List<Process> MatchVersionedTray(string path, string source, CancellationToken token)
     {
-        var root = Path.GetDirectoryName(Path.GetDirectoryName(path));
-        if (root is null || !Path.IsPathFullyQualified(path) || !Path.IsPathFullyQualified(source) ||
-            !IsVersionedTrayPath(path, root, Path.GetFileName(path)) ||
-            !Path.GetFileName(source).Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase) ||
-            IsWithinDirectory(source, root))
-            throw new IOException("托盘版本来源必须在缓存目录之外，且与版本目标文件同名。");
+        var root = ValidateVersionSource(path, source);
         var matches = WindowsProgramControl.MatchingImage(Path.GetFileNameWithoutExtension(path),
             candidate => IsVersionedTrayPath(candidate, root, Path.GetFileName(path)));
         try
@@ -65,6 +60,17 @@ public static partial class WindowsTrayActions
             return matches;
         }
         catch { foreach (var process in matches) process.Dispose(); throw; }
+    }
+
+    private static string ValidateVersionSource(string path, string source)
+    {
+        var root = Path.GetDirectoryName(Path.GetDirectoryName(path));
+        if (root is null || !Path.IsPathFullyQualified(path) || !Path.IsPathFullyQualified(source) ||
+            !IsVersionedTrayPath(path, root, Path.GetFileName(path)) ||
+            !Path.GetFileName(source).Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase) ||
+            IsWithinDirectory(source, root))
+            throw new IOException("托盘版本来源必须在缓存目录之外，且与版本目标文件同名。");
+        return root;
     }
 
     internal static bool IsVersionedTrayPath(string path, string root, string executable)

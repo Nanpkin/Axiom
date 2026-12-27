@@ -13,7 +13,7 @@ public static partial class WindowsTrayActions
 {
     public static IRestorableSettingSession FollowVisibility(string path, string? source) => new Follower(path, source);
 
-    private sealed class Follower(string path, string? source) : IRestorableSettingSession, ISettingProgress
+    private sealed partial class Follower(string path, string? source) : IRestorableSettingSession, ISettingProgress
     {
         private CancellationTokenSource? stop;
         private Task worker = Task.CompletedTask;
@@ -183,22 +183,35 @@ public static partial class WindowsTrayActions
             }
         }
 
+        private List<Process> Candidates() => !string.IsNullOrEmpty(source)
+            ? WindowsProgramControl.MatchingImage(Path.GetFileNameWithoutExtension(path),
+                image => IsVersionedTrayPath(image, Path.GetDirectoryName(Path.GetDirectoryName(path))!, Path.GetFileName(path)))
+            : WindowsProgramControl.Matching(path);
+
         private async Task<(string Message, bool Wrote, bool Retry)> ReconcileAsync(bool show, ExitSignals exits, CancellationToken token)
         {
             // Cheap visible-only read for unrelated shell notifications. Never authorize a write
             // from this snapshot. Capture below repeats matching and verifies the version hashes.
             var versioned = !string.IsNullOrEmpty(source);
-            var candidates = versioned ? WindowsProgramControl.MatchingImage(Path.GetFileNameWithoutExtension(path),
-                image => IsVersionedTrayPath(image, Path.GetDirectoryName(Path.GetDirectoryName(path))!, Path.GetFileName(path)))
-                : WindowsProgramControl.Matching(path);
+            var candidates = Candidates();
             try
             {
                 exits.Update(candidates);
                 if (candidates.Count == 0) return ("等待目标进程启动。", false, false);
+                if (candidates.Count == 2)
+                {
+                    try { return await FollowSharedGuidAsync(candidates, show, token); }
+                    catch (Exception error) when (!token.IsCancellationRequested && error is not (OutOfMemoryException or StackOverflowException))
+                    {
+                        // Identity loss or a reconstruction timeout can follow a successful
+                        // native call. Charge it to the same write budget as a confirmed change.
+                        return ("共享 GUID 写入或读回未确认，等待重新核对。", true, true);
+                    }
+                }
                 if (candidates.Count != 1) return ("存在多个候选进程，未操作。", false, true);
                 var process = candidates[0];
                 var image = WindowsProcessIdentity.ReadImagePath(process.SafeHandle.DangerousGetHandle());
-                if (versioned && !Verified(process, image, source!, token))
+                if (versioned && !Verified(candidates, image, source!, token))
                     return ("版本内容不符，未操作。", false, true);
                 var count = FindActive(image, ReadRegistrations(), candidates, token).Length;
                 if ((count > 0) == show)
@@ -217,10 +230,11 @@ public static partial class WindowsTrayActions
             finally { foreach (var candidate in candidates) candidate.Dispose(); }
         }
 
-        private (int Pid, DateTime Started, DateTime Image, DateTime Source)? verified;
-        private bool Verified(Process process, string image, string reference, CancellationToken token)
+        private ((int, DateTime) First, (int, DateTime) Second, string Path, DateTime Image, DateTime Source)? verified;
+        private bool Verified(List<Process> processes, string image, string reference, CancellationToken token)
         {
-            var stamp = (process.Id, process.StartTime, File.GetLastWriteTimeUtc(image), File.GetLastWriteTimeUtc(reference));
+            var instances = processes.Select(p => (p.Id, p.StartTime)).Order().ToArray();
+            var stamp = (instances[0], instances.ElementAtOrDefault(1), image, File.GetLastWriteTimeUtc(image), File.GetLastWriteTimeUtc(reference));
             if (stamp == verified) return true;
             if (!TrayBinaryHash(image, token).SequenceEqual(TrayBinaryHash(reference, token))) return false;
             verified = stamp;
