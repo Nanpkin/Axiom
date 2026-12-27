@@ -53,7 +53,11 @@ Axiom.Engine.Tests.BluetoothDeviceTests
 Axiom.Engine.Tests.RestoreSwitchTests
 Axiom.Engine.Tests.WindowsTrayFollowDiagnosticsTests
 Axiom.Engine.Tests.WindowsConditionRestoreRuntimeTests
+Axiom.Engine.Tests.TrayOverflowTests
+Axiom.Engine.Tests.MultipleCloseTargetsTests
+Axiom.Engine.Tests.WindowOnceRuntimeTests.LostReceiptRemainsUnknownAcrossRestartAndNeverCreatesAutomaticRetryDeadline
 Axiom.Providers.Windows.Tests.ExternalDisplayProviderTests
 Axiom.Providers.Windows.Tests.CapabilityRegistrationTests
 Axiom.Providers.Windows.Tests.ProgramObservationTests
 Axiom.Providers.Windows.Tests.ObservationStreamTests
+Axiom.Providers.Windows.Tests.TrayBatchOutcomeTests
