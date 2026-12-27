@@ -174,6 +174,62 @@ public sealed class TrayToolTests
     }
 
     [Fact(Timeout = 20000)]
+    public async Task ContinuousListeningRequiresCurrentSnapshotAndIsIndependentOfBatchOutcome()
+    {
+        var directory = NewDirectory(); var sid = "test-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await using var provider = new Provider(sid, monitorReady: false);
+            using var activity = new AutomationFixture();
+            using var store = new SqliteAutomationTaskStore(Path.Combine(directory, "tasks.db"));
+            await using var runtime = new PluginTaskRuntime(Plugins, store, sid, activity.Engine, () => 1);
+            await runtime.InitializeAsync();
+            var settings = (await runtime.SaveTrayToolAsync(Settings(mode: TrayTool.Continuous), default)).Settings;
+            const string listening = "正在监听图标重新出现";
+            const string waiting = "等待监听就绪";
+            var first = await provider.NextCall();
+            Assert.Contains(waiting, runtime.ReadTrayTool().State);
+            first.Complete(OutcomeStatus.Succeeded, "无需处理 1 个目标。");
+            await Until(() => runtime.ReadTrayTool().LastStatus == OutcomeStatus.Succeeded);
+            Assert.Contains(waiting, runtime.ReadTrayTool().State);
+            Assert.DoesNotContain("已隐藏", runtime.ReadTrayTool().State);
+            provider.MonitorReady.SetResult();
+            var monitor = await provider.NextMonitor();
+            await Until(() => runtime.ReadTrayTool().State.Contains(listening));
+            await monitor.Update(1, true);
+            var failed = await provider.NextCall();
+            Assert.True(runtime.ReadTrayTool().Running);
+            Assert.Contains(listening, runtime.ReadTrayTool().State);
+            failed.Complete(OutcomeStatus.Failed, "完成 0 个，无需处理 1 个，失败 1 个。");
+            await Until(() => runtime.ReadTrayTool().LastStatus == OutcomeStatus.Failed);
+            var before = runtime.ReadTrayTool();
+            Assert.Contains(listening, before.State);
+            Assert.DoesNotContain("已完成", before.State);
+            Assert.Contains("失败 1 个", before.LastResult);
+
+            // Reject a regressing counter and reconnect through the production backoff.
+            await monitor.Update(0, false);
+            await monitor.Disconnected.WaitAsync(TimeSpan.FromSeconds(2));
+            await Until(() => runtime.ReadTrayTool().State.Contains(waiting));
+            Assert.Equal(before.LastRunUtc, runtime.ReadTrayTool().LastRunUtc);
+            var next = await provider.NextMonitor(TimeSpan.FromSeconds(8));
+            await Until(() => runtime.ReadTrayTool().State.Contains(listening));
+            Assert.Equal(2, provider.Calls);
+            Assert.Equal(before.LastStatus, runtime.ReadTrayTool().LastStatus);
+            await next.Update(1, true);
+            var uncertain = await provider.NextCall();
+            uncertain.Complete(OutcomeStatus.Unknown, "unconfirmed");
+            await Until(() => runtime.ReadTrayTool().LastStatus == OutcomeStatus.Unknown);
+            Assert.Contains(listening, runtime.ReadTrayTool().State);
+            var paused = await runtime.SaveTrayToolAsync(settings with { Enabled = false }, default);
+            Assert.DoesNotContain(listening, paused.State);
+            Assert.Contains("已关闭", paused.State);
+            await runtime.EnsureSafeToStopAsync(default);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task ContinuousEventsMergeWhileBusyRemovalDoesNotLoopAndPauseCancelsSubscriptionAndCommand()
     {
         var directory = NewDirectory(); var sid = "test-" + Guid.NewGuid().ToString("N");
@@ -284,9 +340,16 @@ public sealed class TrayToolTests
         internal int Calls => Volatile.Read(ref callCount);
         internal int Monitors => Volatile.Read(ref monitorCount);
         internal TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal Provider(string sid, bool ready = true) { this.sid = sid; if (ready) Ready.SetResult(); server = Serve(); }
+        internal TaskCompletionSource MonitorReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Provider(string sid, bool ready = true, bool monitorReady = true)
+        {
+            this.sid = sid;
+            if (ready) Ready.SetResult();
+            if (monitorReady) MonitorReady.SetResult();
+            server = Serve();
+        }
         internal Task<Call> NextCall() => calls.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4));
-        internal Task<Monitor> NextMonitor() => monitors.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4));
+        internal Task<Monitor> NextMonitor(TimeSpan? timeout = null) => monitors.Reader.ReadAsync().AsTask().WaitAsync(timeout ?? TimeSpan.FromSeconds(4));
         private async Task Serve()
         {
             while (!cancel.IsCancellationRequested)
@@ -311,6 +374,7 @@ public sealed class TrayToolTests
                 }
                 else if (request.Type == "observe-tray")
                 {
+                    await MonitorReady.Task.WaitAsync(cancel.Token);
                     var monitor = new Monitor(pipe, request, cancel.Token); Interlocked.Increment(ref monitorCount);
                     await ProviderProtocol.WriteAsync(pipe, monitor.Message("snapshot", 0, 0, false), cancel.Token); monitors.Writer.TryWrite(monitor);
                     try { await ProviderProtocol.ReadAsync(pipe, cancel.Token); } finally { monitor.Closed.TrySetResult(); }

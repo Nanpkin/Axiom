@@ -24,8 +24,13 @@ public sealed partial class WorkbenchWindow
         if (trayTool is not null)
         {
             body.Children.Add(Text($"{trayTool.Settings.Executables.Length} 个程序 · {TrayModeText(trayTool.Settings.Mode)} · 最多等待 {trayTool.Settings.WaitSeconds} 秒", 13, Muted));
-            body.Children.Add(Text(trayTool.State, 13, trayTool.LastStatus is OutcomeStatus.Failed or OutcomeStatus.Unknown or OutcomeStatus.Rejected ? Amber : Muted));
-            if (trayTool.LastRunUtc is { } at) body.Children.Add(Text($"上次结果：{TrayResultText(trayTool.LastStatus)} · {at.ToLocalTime():MM-dd HH:mm:ss}（详情见活动记录）", 12, Muted));
+            body.Children.Add(Text(trayTool.State, 13, Muted));
+            if (trayTool.LastRunUtc is { } at)
+            {
+                var color = trayTool.LastStatus == OutcomeStatus.Succeeded ? Muted : Amber;
+                body.Children.Add(Text($"上次检查 · {at.ToLocalTime():MM-dd HH:mm:ss} · {TrayResultText(trayTool.LastStatus)}", 12, color));
+                if (trayTool.LastResult is { Length: > 0 } result) body.Children.Add(Text(result, 12, color));
+            }
         }
         if (trayToolError is not null) body.Children.Add(Text(trayToolError, 12, Amber));
         body.Children.Add(Help("开启或启用时保存名单，会先处理当前图标一次；之后按所选模式运行。关闭窗口不影响，关闭工具会停止未来操作。"));
@@ -34,14 +39,21 @@ public sealed partial class WorkbenchWindow
         var hide = Action("立即隐藏"); hide.IsEnabled = reachable && trayTool?.Settings.Enabled == true;
         ToolTipService.SetToolTip(hide, "启用工具后，可手动再处理当前图标一次。");
         hide.Click += async (_, _) => await RunTrayToolAsync(); actions.Children.Add(hide);
-        var refresh = Action("刷新结果"); refresh.IsEnabled = reachable;
+        var refresh = Action("读取后台状态"); refresh.IsEnabled = reachable;
+        ToolTipService.SetToolTip(refresh, "只读取监听状态和上次检查结果，不重新检查或隐藏图标。");
         refresh.Click += async (_, _) => { if (busy) return; SetBusy(true); try { await ReadTrayToolAsync(); } finally { SetBusy(false); Render(); } };
         actions.Children.Add(refresh); body.Children.Add(actions);
-        body.Children.Add(Text("隐藏后托盘菜单和气泡通知可能不可用。关闭不恢复已隐藏图标；可重新打开或重启目标软件恢复。", 12, Amber));
+        body.Children.Add(Text("上次检查汇总各程序当时的结果，详情见活动记录。隐藏后菜单和通知可能不可用。关闭工具不会恢复图标，可重启目标程序恢复。", 12, Amber));
         content.Children.Add(Card(body));
     }
     private static string TrayModeText(string mode) => mode == TrayTool.Continuous ? "持续隐藏" : "启动时隐藏一次";
-    private static string TrayResultText(OutcomeStatus? status) => status == OutcomeStatus.Succeeded ? "本次已完成" : status == OutcomeStatus.Unknown ? "未确认" : "本次未完成";
+    private static string TrayResultText(OutcomeStatus? status) => status switch
+    {
+        OutcomeStatus.Succeeded => "检查已完成",
+        OutcomeStatus.Failed => "未全部完成",
+        OutcomeStatus.Rejected => "请求未执行",
+        _ => "结果未确认"
+    };
     private async Task ReadTrayToolAsync()
     {
         try
@@ -118,7 +130,7 @@ public sealed partial class WorkbenchWindow
             buttons.Children.Add(tray); buttons.Children.Add(batch); buttons.Children.Add(browse); body.Children.Add(buttons);
             if (trayTool.LastResult is { } result)
             {
-                body.Children.Add(Text($"上次执行：{TrayResultText(trayTool.LastStatus)} · {trayTool.LastRunUtc?.ToLocalTime():MM-dd HH:mm:ss}", 12, Muted));
+                body.Children.Add(Text($"上次检查 · {TrayResultText(trayTool.LastStatus)} · {trayTool.LastRunUtc?.ToLocalTime():MM-dd HH:mm:ss}", 12, Muted));
                 body.Children.Add(new ScrollViewer { Content = Text(result, 12, trayTool.LastStatus == OutcomeStatus.Succeeded ? Muted : Amber), MaxHeight = 100, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
             }
             var error = Text("", 12, Amber); body.Children.Add(error);
