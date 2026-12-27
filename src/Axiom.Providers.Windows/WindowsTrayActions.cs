@@ -129,6 +129,7 @@ public static partial class WindowsTrayActions
     {
         if (wait < TimeSpan.FromSeconds(1) || wait > TimeSpan.FromSeconds(120)) throw new ArgumentOutOfRangeException(nameof(wait));
         var followVersion = !string.IsNullOrEmpty(versionSource);
+        var checkOverflow = registrationQuietPeriod == TimeSpan.Zero && !followVersion;
         if (!File.Exists(followVersion ? versionSource! : path))
             return new(false, followVersion ? "托盘安装版本来源不存在，请重新选择路径。" : "目标程序不存在，请重新选择路径。");
         token.ThrowIfCancellationRequested();
@@ -170,7 +171,8 @@ public static partial class WindowsTrayActions
                             remainingQuiet = registrationQuietPeriod - Stopwatch.GetElapsedTime(observedAt);
                         }
                         if (remainingQuiet <= TimeSpan.Zero)
-                            return await SetVisibilityAsync(target, visible, matches, false, notifications, token, removeOnUnconfirmedHide: removeOnUnconfirmedHide);
+                            return await SetVisibilityAsync(target, visible, matches, false, notifications, token,
+                                removeOnUnconfirmedHide: removeOnUnconfirmedHide, checkOverflow: checkOverflow);
                     }
                 }
                 finally { foreach (var process in matches) process.Dispose(); }
@@ -199,7 +201,8 @@ public static partial class WindowsTrayActions
                 var registered = matches.Count == 0 ? [] : FindRegistered(target, ReadRegistrations(), matches, token);
                 // A late icon can be present even when Explorer delivered no usable event.
                 var visible = registered.Where(i => i.Visibility == IconVisibility.Visible).Select(i => i.Identity).ToArray();
-                if (visible.Length > 0) return await SetVisibilityAsync(target, visible, matches, false, notifications, token, removeOnUnconfirmedHide: removeOnUnconfirmedHide);
+                if (visible.Length > 0) return await SetVisibilityAsync(target, visible, matches, false, notifications, token,
+                    removeOnUnconfirmedHide: removeOnUnconfirmedHide, checkOverflow: checkOverflow);
                 return new(true, registered.Length > 0 ? "已确认目标托盘图标仍处于隐藏状态，无需修改。" : "未发现可识别图标，无需处理。")
                 { Skipped = true, TrayHiddenConfirmed = registered.Length > 0 };
             }
@@ -314,11 +317,12 @@ public static partial class WindowsTrayActions
 
     internal static async Task<ProgramControlResult> SetVisibilityAsync(string path, (nint Window, uint Id, Guid Guid)[] candidates,
         List<Process> matches, bool visible, WindowsTrayEvents notifications, CancellationToken token, Action? verify = null,
-        bool removeOnUnconfirmedHide = false, Action? verifySharedGuidRemoval = null)
+        bool removeOnUnconfirmedHide = false, Action? verifySharedGuidRemoval = null, bool checkOverflow = false)
     {
         using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token); confirmation.CancelAfter(TimeSpan.FromSeconds(3));
         var desired = visible ? IconVisibility.Visible : IconVisibility.Hidden;
         var written = 0;
+        OverflowRead? overflow = null;
         List<(nint Window, uint Id, Guid Guid)>? removed = null;
         var phase = "核对原图标";
         // HWND registrations identify their owning instance. A GUID-only registration
@@ -354,6 +358,8 @@ public static partial class WindowsTrayActions
                 VerifyOwner(candidate);
                 if (current == IconVisibility.Missing) throw new TrayConfirmationException("未找到本轮原图标注册。");
                 if (current == desired) continue;
+                if (checkOverflow && TrayOverflow.CanCheck(visible, removeOnUnconfirmedHide, verify is not null, matches.Count, candidates.Length))
+                    overflow = ReadOverflow(candidate, capture: true);
                 var data = new IconData { Size = (uint)Marshal.SizeOf<IconData>(), Window = candidate.Window, Id = candidate.Id, Guid = candidate.Guid,
                     Flags = 8u | (candidate.Guid == Guid.Empty ? 0u : 32u), State = visible ? 0u : 1u, Mask = 1u, Tip = "", Info = "", Title = "" };
                 VerifyOwner(candidate); confirmation.Token.ThrowIfCancellationRequested();
@@ -380,6 +386,17 @@ public static partial class WindowsTrayActions
             if (!await WindowsTrayConfirmation.WaitAsync(Confirmed, notifications.Events.Reader,
                 written > 0, confirmation, token, TimeProvider.System))
             {
+                if (written == 1 && overflow is not null)
+                {
+                    token.ThrowIfCancellationRequested();
+                    VerifyOwner(candidates[0]);
+                    var final = ReadOverflow(candidates[0]);
+                    VerifyOwner(candidates[0]);
+                    token.ThrowIfCancellationRequested();
+                    if (TrayOverflow.SameShell(overflow, final, written))
+                        return new(false, "Windows 已接受隐藏请求，但只返回折叠区入口位置，无法确认图标是否已隐藏。")
+                        { TrayHideUnconfirmed = true };
+                }
                 WindowsTrayConfirmation.RequireRemovalPermission(visible, removeOnUnconfirmedHide, written);
                 // Explorer accepted the hidden state, but still shows the original icon.
                 // Removal requires the caller's explicit fallback and the original identity.
