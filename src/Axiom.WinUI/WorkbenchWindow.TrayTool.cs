@@ -52,7 +52,7 @@ public sealed partial class WorkbenchWindow
         OutcomeStatus.Succeeded => "检查已完成",
         OutcomeStatus.Failed => "未全部完成",
         OutcomeStatus.Rejected => "请求未执行",
-        _ => "结果未确认"
+        _ => "结果未确认，请在活动记录中查看各程序的处理详情"
     };
     private async Task ReadTrayToolAsync()
     {
@@ -72,7 +72,7 @@ public sealed partial class WorkbenchWindow
             var response = await WorkbenchClient.RequestAsync(new(1, "save-tray-tool", Guid.NewGuid().ToString("N"), TraySettings: settings));
             if (response.Type != "tray-tool" || response.TrayTool is null) throw new InvalidOperationException(response.Error ?? "托盘设置保存未确认。");
             trayTool = response.TrayTool; trayToolError = null;
-            ShowNotice(settings.Enabled ? "设置已保存，已请求处理当前图标；请刷新查看执行结果。" : "设置已保存；工具已关闭，名单保留。", true); return true;
+            ShowNotice(settings.Enabled ? "设置已保存，已请求处理当前图标。稍后点“读取后台状态”查看结果。" : "设置已保存；工具已关闭，名单保留。", true); return true;
         }
         catch (Exception error) { await ReadTrayToolAsync(); trayToolError = error.Message; ShowNotice(error.Message); return false; }
         finally { SetBusy(false); Render(); }
@@ -85,7 +85,7 @@ public sealed partial class WorkbenchWindow
             var response = await WorkbenchClient.RequestAsync(new(1, "run-tray-tool", Guid.NewGuid().ToString("N"), ExpectedVersion: trayTool.Settings.Version));
             if (response.Type != "tray-tool" || response.TrayTool is null) throw new InvalidOperationException(response.Error ?? "隐藏请求未确认。");
             trayTool = response.TrayTool; trayToolError = null;
-            ShowNotice("已请求隐藏当前图标，执行结果尚未确认；请刷新结果。", true);
+            ShowNotice("已请求隐藏当前图标，执行结果尚未确认。稍后点“读取后台状态”查看结果。", true);
         }
         catch (Exception error) { trayToolError = error.Message; ShowNotice(error.Message); }
         finally { SetBusy(false); Render(); }
@@ -115,7 +115,7 @@ public sealed partial class WorkbenchWindow
             body.Children.Add(Help($"填写 1–{TrayCapabilities.MaximumWaitSeconds} 的整数秒。已有图标立即隐藏；尚未出现时，最多等待所设秒数的系统通知。每个程序分别等待，超时会说明未找到。开机启动较慢可设为 60 秒；这不是固定延迟。"));
             var toggle = new ToggleSwitch { Header = "启用托盘管理", OnContent = "已启用", OffContent = "已关闭", IsOn = enabled };
             toggle.Toggled += (_, _) => enabled = toggle.IsOn; body.Children.Add(toggle);
-            body.Children.Add(Text("启用或启用时保存会处理当前图标一次。关闭只停止未来操作，不恢复已隐藏图标。系统版本、权限或未知图标身份可能使识别/隐藏失败，结果会说明。", 12, Amber));
+            body.Children.Add(Text("开启工具或在启用时保存设置，都会处理当前图标一次。关闭只停止未来操作，不恢复已隐藏图标。系统版本、权限或未知图标身份可能使识别/隐藏失败，结果会说明。", 12, Amber));
             body.Children.Add(Text($"已选择 {selection.Names.Count} 个程序", 13, Ink, true));
             var rows = Column(6);
             foreach (var path in selection.Names.ToArray())
