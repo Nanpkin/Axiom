@@ -8,7 +8,11 @@ namespace Axiom.Contracts;
 public sealed record ProviderResource(string CapabilityId, string ResourceId);
 public sealed record ProviderSample(ProviderResource Resource, StateQuality Quality, string SchemaId, int SchemaVersion,
     bool? Boolean = null, decimal? Number = null, string? Text = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LeaseRequestId { get; init; }
+}
 public sealed record ProviderMessage(int Version, string Type, string RequestId, DateTimeOffset? DeadlineUtc = null,
     ProviderResource[]? Resources = null, TaskInvocation? Invocation = null, Guid? CommandId = null,
     long Sequence = 0, ProviderSample[]? Samples = null, OutcomeStatus? Status = null, string? Reason = null,
@@ -20,6 +24,8 @@ public sealed record ProviderMessage(int Version, string Type, string RequestId,
 
 public static class ProviderProtocol
 {
+    // Only subscribers asking for correlated progress understand the extra sample field.
+    public const string LeaseProgressPrefix = "progress-";
     private static readonly JsonSerializerOptions Options = new() { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
     public static string PipeName(string sid, int? sessionId = null) => SessionPipeName.Create("axiom-providers-v1-", sid, sessionId);
     public static void Validate(ProviderMessage message, DateTimeOffset now)

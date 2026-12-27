@@ -262,6 +262,11 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
         {
             if (failure.Task.IsCompleted) throw new InvalidDataException(await failure.Task);
             using var write = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); write.CancelAfter(TimeSpan.FromSeconds(5));
+            // Legacy readers reject unknown fields. Keep shared samples and the snapshot cache untouched.
+            if (!requestId.StartsWith(ProviderProtocol.LeaseProgressPrefix, StringComparison.Ordinal) &&
+                message.Samples is { } samples && Array.Exists(samples, static s => s.LeaseRequestId is not null))
+                message = message with { Samples = Array.ConvertAll(samples, static s =>
+                    s.LeaseRequestId is null ? s : s with { LeaseRequestId = null }) };
             await ProviderProtocol.WriteAsync(pipe, message, write.Token);
         }
         async Task ForwardAsync(ProviderUpdate update)

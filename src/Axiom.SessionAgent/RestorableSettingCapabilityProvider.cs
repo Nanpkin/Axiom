@@ -6,7 +6,7 @@ namespace Axiom.SessionAgent;
 
 internal interface ISessionRestorableCapabilityProvider
 {
-    Task<RestorableSettingCapabilityProvider.Lease> AcquireAsync(TaskInvocation invocation, CancellationToken token);
+    Task<RestorableSettingCapabilityProvider.Lease> AcquireAsync(TaskInvocation invocation, CancellationToken token, string? requestId = null);
 }
 
 // Ownership observation: idle is Known empty text; only a real native-confirmed apply echoes its target.
@@ -27,6 +27,7 @@ internal class RestorableSettingCapabilityProvider(string capabilityId,
         var lease = leases.GetValueOrDefault(resource.ResourceId);
         return lease?.Target is { } target
             ? new(resource, StateQuality.Known, RestorableSettingInvocations.Schema.Id, 1, Text: target, Reason: lease.Progress ?? "Axiom本轮设置已读回确认；不是全系统持续观测。")
+                { LeaseRequestId = capabilityId == ConditionRestoreCapabilities.TrayVisibility && lease.Progress is not null ? lease.RequestId : null }
             : new(resource, StateQuality.Known, RestorableSettingInvocations.Schema.Id, 1, Text: "", Reason: "Axiom没有已确认的本轮设置租约；原设置基线尚未捕获。");
     }
     public async Task ObserveAsync(ProviderResource[] resources, Action<ProviderUpdate> publish, CancellationToken token)
@@ -42,7 +43,7 @@ internal class RestorableSettingCapabilityProvider(string capabilityId,
         try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
         finally { lock (gate) subscribers.Remove(id); }
     }
-    public async Task<Lease> AcquireAsync(TaskInvocation invocation, CancellationToken token)
+    public async Task<Lease> AcquireAsync(TaskInvocation invocation, CancellationToken token, string? requestId = null)
     {
         if (invocation.CapabilityId != capabilityId) throw new ArgumentException("设置恢复能力不匹配。");
         validate(invocation); var id = resourceId(invocation);
@@ -56,7 +57,7 @@ internal class RestorableSettingCapabilityProvider(string capabilityId,
         try
         {
             session = await create(invocation.Parameters, token);
-            var lease = new Lease(this, id, session);
+            var lease = new Lease(this, id, session, requestId);
             if (session is ISettingProgress progress) progress.Changed += lease.OnProgress;
             lock (gate) leases[id] = lease;
             session = null;
@@ -83,13 +84,14 @@ internal class RestorableSettingCapabilityProvider(string capabilityId,
     }
     public Task<(OutcomeStatus Status, string Reason)> InvokeAsync(TaskInvocation invocation, CancellationToken token) =>
         Task.FromResult((OutcomeStatus.Rejected, "条件恢复设置必须使用持续条件租约，不能作为一次性命令。"));
-    internal sealed class Lease(RestorableSettingCapabilityProvider owner, string id, IRestorableSettingSession session) : IAsyncDisposable
+    internal sealed class Lease(RestorableSettingCapabilityProvider owner, string id, IRestorableSettingSession session, string? requestId) : IAsyncDisposable
     {
         internal TimeSpan CleanupTimeout => owner.CleanupTimeout;
         private readonly SemaphoreSlim serial = new(1, 1);
         internal RestorableSettingResult Initial { get; set; } = new(false, "尚未确认应用。", false);
         internal string? Target;
         internal string? Progress;
+        internal readonly string? RequestId = requestId;
         internal void OnProgress(string message)
         {
             lock (owner.gate)

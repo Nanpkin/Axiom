@@ -56,7 +56,8 @@ public sealed partial class WorkbenchWindow
         var version = status.Version is long current ? $" · 版本 {current}" : "";
         body.Children.Add(Text($"规则状态{version} · {status.ReadAtUtc.ToLocalTime():MM-dd HH:mm:ss} 读取", 13, Muted));
         body.Children.Add(Text(status.Detection + " · " + status.Execution, 15, Ink, true));
-        AddResult("最近动作", page.LatestAction);
+        AddResult(page.LatestAction?.Title.StartsWith("托盘核对 · ", StringComparison.Ordinal) == true
+            ? "最近图标结果" : "最近动作", page.LatestAction);
         AddResult("最近释放或恢复", page.LatestRelease);
         if (activityComposite && activityRuleId is { } id && status.Version is long expected)
         {
@@ -68,8 +69,9 @@ public sealed partial class WorkbenchWindow
 
         void AddResult(string label, RuleActivityResult? result)
         {
+            var title = result?.Title == "托盘跟随已启用" ? "已接管策略，暂无关联图标结果" : result?.Title;
             var summary = result is null ? (page.Error is null ? "暂无关联记录" : "记录不完整") :
-                $"{result.Title} · 版本 {result.Version} · {result.AtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+                $"{title} · 版本 {result.Version} · {result.AtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
             body.Children.Add(Text(label + " · " + summary, 13,
                 result?.Level is ActivityLevel.Warning or ActivityLevel.Error ? Amber : Muted));
         }

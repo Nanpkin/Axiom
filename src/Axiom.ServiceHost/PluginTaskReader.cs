@@ -70,14 +70,18 @@ internal sealed class PluginTaskReader(EngineHost engine, RuntimeClock clock,
         return RuleStatusPresentation.Conditions(expression, reading, catalog);
     }
 
-    internal RuleStatus? Status(string id, ResourceScope scope, IReadOnlyDictionary<ResourceKey, string> reasons)
+    internal RuleStatus? Status(string id, ResourceScope scope, IReadOnlyDictionary<ResourceKey, string> reasons,
+        Func<AutomationTask, bool, string> followStatus)
     {
         if (unavailable.TryGetValue(id, out var old))
             return new(old.Version, clock.UtcNow, "检测或动作暂不可用", "已保留配置，请检查规则设置。");
         var task = Active.SingleOrDefault(t => t.Id == id && Visible(t));
         if (task is null) return null;
         var view = engine.ReadRuleExecution(id);
-        var status = RuleStatusPresentation.Describe(view, task.Version, clock.UtcNow);
+        var follow = task.Action.CapabilityId == ConditionRestoreCapabilities.TrayVisibility &&
+            task.Action.Parameters.GetValueOrDefault("followCondition") == "true";
+        var status = RuleStatusPresentation.Describe(view, task.Version, clock.UtcNow,
+            follow ? followStatus(task, view?.Value == TruthValue.True) : null);
         if (view is { Value: TruthValue.False, Condition: ConditionKind.Event } && view.Version == task.Version &&
             task.Detection.CapabilityId == HotkeyCapabilities.Pressed && HotkeyCapabilities.RequiresStream(task.Detection) &&
             reasons.GetValueOrDefault(new(HotkeyCapabilities.Pressed, HotkeyCapabilities.DetectionResource(task.Detection), scope)) == HotkeyCapabilities.WaitingForStream)
@@ -130,7 +134,7 @@ internal static class RuleStatusPresentation
         }
     }
 
-    internal static RuleStatus Describe(RuleExecutionView? view, long version, DateTimeOffset now)
+    internal static RuleStatus Describe(RuleExecutionView? view, long version, DateTimeOffset now, string? followStatus = null)
     {
         if (view is null || view.Version != version)
             return new(version, now, "当前版本暂无检测结果", "尚未取得当前版本的执行状态。");
@@ -178,7 +182,7 @@ internal static class RuleStatusPresentation
             { ResourceStatus: DecisionStatus.AwaitingObservation } => "等待新的资源状态",
             { ResourceStatus: DecisionStatus.Running or DecisionStatus.Queued } => "资源正被其他操作占用",
             { Action: RuleActionKind.Command } => "等待下一次触发",
-            { ResourceStatus: DecisionStatus.Confirmed, ResourceReason: "Observed target satisfied" } => "已检测到目标状态",
+            { ResourceStatus: DecisionStatus.Confirmed, ResourceReason: "Observed target satisfied" } => followStatus ?? "已检测到目标状态",
             _ => "目标状态待确认"
         };
         if (view.HasTarget && view.Value == TruthValue.False) detection += "，采用另一侧目标";

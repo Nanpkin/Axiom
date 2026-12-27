@@ -252,7 +252,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
     public Task<RuleStatus?> ReadRuleStatusAsync(string id, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        lock (statusGate) return Task.FromResult(reader.Status(id, scope, observationReasons));
+        lock (statusGate) return Task.FromResult(reader.Status(id, scope, observationReasons, TrayFollowStatus));
     }
     internal RuleConditionReport? ReadRuleConditions(string id, long version, CancellationToken token)
     {
@@ -331,7 +331,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                         if (!inherited) engine.ApplySnapshot(startupSource, input!.Sequence++, local.Select(StartupBaseline).ToArray());
                     }
                 using var pipe = Client(); await pipe.ConnectForUserAsync(2000, token);
-                var id = Guid.NewGuid().ToString("N");
+                var id = ProviderProtocol.LeaseProgressPrefix + Guid.NewGuid().ToString("N");
                 await ProviderProtocol.WriteAsync(pipe, new(1, "observe", id, DateTimeOffset.UtcNow.AddSeconds(5), Resources: wire,
                     RequiredCapabilities: held.Where(k => bindings[k.CapabilityId].Descriptor.Location == ExecutionLocation.SessionAgent).Select(k => k.CapabilityId).Distinct().ToArray()), token);
                 while (!token.IsCancellationRequested)
@@ -366,9 +366,7 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                             }
                             else if (key.CapabilityId == ConditionRestoreCapabilities.TrayVisibility && sample.Reason?.StartsWith("托盘跟随：", StringComparison.Ordinal) == true)
                             {
-                                if (observationReasons.GetValueOrDefault(key) != sample.Reason)
-                                    Record("托盘状态核对", sample.Reason, ActivityLevel.Information);
-                                observationReasons[key] = sample.Reason;
+                                ObserveTrayFollow(key, sample);
                             }
                             else if (key.CapabilityId == HotkeyCapabilities.Pressed &&
                                 key.ResourceId.StartsWith(HotkeyCapabilities.StreamPrefix, StringComparison.Ordinal) &&

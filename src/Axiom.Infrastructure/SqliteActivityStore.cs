@@ -113,6 +113,7 @@ public sealed class SqliteActivityStore : IDisposable
             (r.category='自动化任务' AND r.title IN ('自动化动作已完成','自动化动作未完成','自动化动作未确认',
             '定时Hosts已完成','定时Hosts未完成','托盘检查完成','托盘处理未完成','动作已跳过','首次启动已跳过',
             '保持唤醒未完成','已保持唤醒','托盘跟随已启用','条件设置已确认','条件设置未完成','条件设置未确认','新范围未执行'))
+            OR (r.category='自动化任务' AND r.title GLOB '托盘核对 · *')
             OR (r.category='自动化' AND r.title IN ('已切换','切换失败'))
             """) + ") ORDER BY a.activity_id DESC LIMIT 1;";
         command.Parameters.AddWithValue("$rule", ruleId);

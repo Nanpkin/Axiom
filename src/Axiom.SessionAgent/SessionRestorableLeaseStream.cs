@@ -16,7 +16,7 @@ internal static class SessionRestorableLeaseStream
             using (var acquire = CancellationTokenSource.CreateLinkedTokenSource(stopping))
             {
                 acquire.CancelAfter(request.DeadlineUtc!.Value - DateTimeOffset.UtcNow);
-                try { lease = await provider.AcquireAsync(request.Invocation!, acquire.Token); }
+                try { lease = await provider.AcquireAsync(request.Invocation!, acquire.Token, request.RequestId); }
                 catch (RestorableSettingNotAcquiredException error)
                 {
                     notAcquired = true;

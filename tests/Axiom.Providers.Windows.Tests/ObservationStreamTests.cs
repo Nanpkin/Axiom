@@ -15,6 +15,8 @@ public sealed class ObservationStreamTests
         public Action<CancellationToken>? BeforeReady { get; set; }
         public CancellationToken SubscriptionToken { get; private set; }
         private Action<ProviderUpdate>? publish;
+        public void Progress() => publish!(new(false, [new ProviderSample(Keys[0], StateQuality.Known,
+            RestorableSettingInvocations.Schema.Id, 1, Text: "target") { LeaseRequestId = "owned" }]));
         public void Send(bool snapshot, bool value = false) =>
             publish!(new(snapshot, [.. Keys.Select(key => new ProviderSample(key, StateQuality.Known, "axiom.bool", 1, Boolean: value))]));
         public Task ObserveAsync(ProviderResource[] resources, Action<ProviderUpdate> send, CancellationToken token)
@@ -38,7 +40,7 @@ public sealed class ObservationStreamTests
 
     private static async Task ExerciseAsync(Source first, Source second, TimeSpan timeout,
         Func<Source, Source, Task, NamedPipeClientStream, CancellationTokenSource, Task> exercise,
-        Action<NamedPipeClientStream>? beforeStart = null)
+        Action<NamedPipeClientStream>? beforeStart = null, bool correlated = false)
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var id = Guid.NewGuid().ToString("N");
@@ -49,12 +51,35 @@ public sealed class ObservationStreamTests
         beforeStart?.Invoke(client);
         var groups = new[] { first, second }.SelectMany(s => s.Keys.Select(key => (s, key)))
             .GroupBy(pair => (ISessionCapabilityProvider)pair.s, pair => pair.key).ToArray();
-        var run = CapabilityProviderServer.ObserveAsync(server, id, groups, stop.Token, timeout);
+        var run = CapabilityProviderServer.ObserveAsync(server, correlated ? ProviderProtocol.LeaseProgressPrefix + id : id, groups, stop.Token, timeout);
         try { await exercise(first, second, run, client, stop); }
         finally { stop.Cancel(); }
         Assert.True(run.IsCompleted);
         Assert.Equal(0, first.Active);
         Assert.Equal(0, second.Active);
+    }
+
+    [Theory(Timeout = 15000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LeaseProgressRequiresExplicitNegotiation(bool correlated)
+    {
+        await ExerciseAsync(new("first", 1), new("second", 1), TimeSpan.FromSeconds(5),
+            async (first, second, run, client, stop) =>
+            {
+                await ProviderProtocol.ReadAsync(client, stop.Token);
+                first.Progress();
+                second.Send(true);
+                foreach (var type in new[] { "update", "snapshot" })
+                {
+                    var message = await ProviderProtocol.ReadAsync(client, stop.Token);
+                    Assert.Equal(type, message.Type);
+                    Assert.Equal(correlated ? "owned" : null,
+                        message.Samples!.Single(s => s.Resource == first.Keys[0]).LeaseRequestId);
+                }
+                client.Dispose();
+                await run;
+            }, correlated: correlated);
     }
 
     [Fact(Timeout = 15000)]
