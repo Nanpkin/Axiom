@@ -8,7 +8,7 @@ using Axiom.ServiceHost;
 namespace Axiom.Engine.Tests;
 
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-public sealed class PluginRuntimeTests
+public sealed partial class PluginRuntimeTests
 {
     [Fact(Timeout = 10000)]
     public async Task InitialObservationDistinguishesTimeoutFromCancellationAndRequiresSnapshot()
@@ -56,6 +56,7 @@ public sealed class PluginRuntimeTests
             var request = await ProviderProtocol.ReadAsync(pipe, token);
             var key = Assert.Single(request.Resources!);
             Assert.StartsWith(HotkeyCapabilities.StreamPrefix, key.ResourceId);
+            Assert.False((await runtime.ReadAsync(token)).DetectionAvailable);
             long sequence = 0;
             async Task CheckAsync(StateQuality quality, string? reason, string expected, string diagnostic)
             {
@@ -64,7 +65,9 @@ public sealed class PluginRuntimeTests
                 string? observed = null;
                 for (var i = 0; i < 100; i++)
                 {
-                    observed = (await runtime.ReadAsync(token)).Observations.SingleOrDefault(o => o.Name == key.ResourceId)?.Value;
+                    var snapshot = await runtime.ReadAsync(token);
+                    observed = snapshot.DetectionAvailable
+                        ? snapshot.Observations.SingleOrDefault(o => o.Name == key.ResourceId)?.Value : null;
                     if (observed == expected) break;
                     await Task.Delay(10, token);
                 }
@@ -76,6 +79,52 @@ public sealed class PluginRuntimeTests
             await CheckAsync(StateQuality.Unknown, "连接状态未知", "连接状态未知", "条件未知");
             await CheckAsync(StateQuality.Known, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream);
             await runtime.EnsureSafeToStopAsync(token);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData("snapshot")]
+    [InlineData("update")]
+    public async Task RejectedFrameDoesNotPublishPartialDetectionWarnings(string type)
+    {
+        var sid = "test-" + Guid.NewGuid().ToString("N");
+        var directory = Directory.CreateTempSubdirectory("axiom-rejected-frame-");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var token = timeout.Token;
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            using var pipe = LocalPipeFactory.Create(ProviderProtocol.PipeName(sid), identity.User!.Value);
+            using var fixture = new AutomationFixture();
+            using var store = new SqliteAutomationTaskStore(Path.Combine(directory.FullName, "tasks.db"));
+            using var history = new SqliteActivityStore(Path.Combine(directory.FullName, "activity.db"));
+            await using var journal = new ActivityJournal(history);
+            fixture.Engine.ConfigureActivityHistory(journal, sid);
+            await store.SaveGameModeSettingsAsync(new(AutomaticEnabled: true, ProcessNames: ["first.exe", "second.exe"]), token);
+            await using var runtime = new PluginTaskRuntime([new ProgramPlugin(), new GameModePlugin(["program.start"])], store, sid, fixture.Engine);
+            await runtime.InitializeAsync();
+            await pipe.WaitForConnectionAsync(token);
+            var request = await ProviderProtocol.ReadAsync(pipe, token);
+            var keys = request.Resources!;
+            Assert.Equal(2, keys.Length);
+            await using var states = runtime.WatchRunStatesAsync(token, includeDetectionChanges: true).GetAsyncEnumerator(token);
+            Assert.True(await states.MoveNextAsync());
+            await ProviderProtocol.WriteAsync(pipe, new(1, "snapshot", request.RequestId, Samples: [.. keys.Select(key =>
+                new ProviderSample(key, StateQuality.Known, "axiom.bool", 1, Boolean: false))]), token);
+            Assert.True(await states.MoveNextAsync());
+            Assert.True((await runtime.ReadAsync(token)).DetectionAvailable);
+
+            // A bad second value invalidates the entire snapshot. An update can carry only one sample.
+            await ProviderProtocol.WriteAsync(pipe, new(1, type, request.RequestId, Sequence: 1, Samples: [
+                new(keys[0], StateQuality.Unknown, "axiom.bool", 1, Reason: "rejected frame"),
+                new(keys[1], StateQuality.Known, "axiom.bool", 1, Boolean: type == "update" ? false : null)]), token);
+            Assert.True(await states.MoveNextAsync());
+            Assert.False((await runtime.ReadAsync(token)).DetectionAvailable);
+            await runtime.EnsureSafeToStopAsync(token);
+            var activity = await fixture.Engine.ReadActivityAsync(sid, null, 64, token);
+            Assert.Contains(activity.Records, row => row.Event.Title == "自动化检测中断");
+            Assert.DoesNotContain(activity.Records, row => row.Event.Title == "检测暂不可用");
         }
         finally { directory.Delete(true); }
     }

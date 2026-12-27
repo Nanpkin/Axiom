@@ -347,12 +347,18 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                         response.Type is not ("snapshot" or "update")) throw new InvalidDataException("Provider 检测流中断或缺失事件。");
                     if (samples.Any(s => !mapping.ContainsKey(s.Resource)) || samples.Select(s => s.Resource).Distinct().Count() != samples.Length)
                         throw new InvalidDataException("Provider 返回未请求的检测资源。");
-                    HashSet<string>? processWarnings = null;
-                    lock (statusGate)
+                    if (samples.Any(s => s.Reason is { Length: > 300 })) throw new InvalidDataException("检测原因过长。");
+
+                    // Publish only accepted frames, under the same statusGate as the engine mutation.
+                    // A reason may change even if the measured value is unchanged.
+                    void PublishReasons(UpdateResult result)
+                    {
+                        if (result.Status is not (UpdateStatus.Accepted or UpdateStatus.Unchanged))
+                            throw new InvalidDataException("检测帧未被接收。");
+                        HashSet<string>? processWarnings = null;
                         foreach (var sample in samples)
                         {
                             var key = mapping[sample.Resource];
-                            if (sample.Reason is { Length: > 300 }) throw new InvalidDataException("检测原因过长。");
                             if (sample.Quality != StateQuality.Known && !string.IsNullOrWhiteSpace(sample.Reason))
                             {
                                 if (observationReasons.GetValueOrDefault(key) != sample.Reason)
@@ -379,6 +385,8 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                             else if (key.CapabilityId is OnceTimeCapabilities.Due or ScreenContentCapabilities.Bright && !string.IsNullOrWhiteSpace(sample.Reason)) observationReasons[key] = sample.Reason;
                             else observationReasons.Remove(key);
                         }
+                    }
+
                     var observations = samples.Select(s => new Observation(mapping[s.Resource], s.Quality,
                         s.Quality == StateQuality.Known ? s.Boolean is { } b ? StateValue.From(new(s.SchemaId, s.SchemaVersion), b) :
                             s.Number is { } n ? StateValue.From(new(s.SchemaId, s.SchemaVersion), n) :
@@ -386,9 +394,13 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                     if (response.Type == "snapshot")
                     {
                         if (observations.Length != keys.Length) throw new InvalidDataException("Provider 快照不完整。");
-                        if (source is not null)
-                            lock (statusGate) engine.ApplySnapshot(source, currentWatch!.Sequence++, WindowSnapshot(currentWatch, observations));
-                        lock (statusGate) ObserveGameProcesses(observations, baseline: true);
+                        lock (statusGate)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (source is not null)
+                                PublishReasons(engine.ApplySnapshot(source, currentWatch!.Sequence++, WindowSnapshot(currentWatch, observations)));
+                            ObserveGameProcesses(observations, baseline: true);
+                        }
                         // A live subscription can legitimately contain an unavailable individual resource.
                         // Keep unrelated rules working; Engine retains Unknown for that resource.
                         var plan = engine.GetObservationPlan();
@@ -436,24 +448,25 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                         if (!connected || observations.Length != 1) throw new InvalidDataException("检测事件无效。");
                         lock (statusGate)
                         {
+                            token.ThrowIfCancellationRequested();
                             if (observations[0].Key.CapabilityId == WindowOnceCapabilities.Due && observations[0].Quality == StateQuality.Known)
                             {
                                 var key = observations[0].Key;
                                 var wasKnown = currentWatch!.ProviderKnown.Contains(key);
                                 SetWindowProviderQuality(currentWatch, key, true);
                                 if (!wasKnown)
-                                    engine.Update(source!, currentWatch.Sequence++, new(key, StateQuality.Known,
-                                        StateValue.From(new("axiom.event-count", 1), currentWatch.Counters[key]), clock.UtcNow));
+                                    PublishReasons(engine.Update(source!, currentWatch.Sequence++, new(key, StateQuality.Known,
+                                        StateValue.From(new("axiom.event-count", 1), currentWatch.Counters[key]), clock.UtcNow)));
                                 OfferWindowOpportunity(currentWatch, key);
                             }
                             else
                             {
                                 if (observations[0].Key.CapabilityId == WindowOnceCapabilities.Due)
                                     SetWindowProviderQuality(currentWatch!, observations[0].Key, false);
-                                engine.Update(source!, currentWatch!.Sequence++, observations[0]);
+                                PublishReasons(engine.Update(source!, currentWatch!.Sequence++, observations[0]));
                             }
+                            ObserveGameProcesses(observations, baseline: false);
                         }
-                        lock (statusGate) ObserveGameProcesses(observations, baseline: false);
                         if (observations[0].Key.CapabilityId == HotkeyCapabilities.Pressed && observations[0].Quality == StateQuality.Known)
                             Record("快捷键已按下", (samples[0].Reason ?? observations[0].Key.ResourceId), ActivityLevel.Information);
                         if (observations[0].Key.CapabilityId == SystemEventCapabilities.Event && observations[0].Quality == StateQuality.Known)
@@ -478,8 +491,18 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                     }
                 }
                 lock (statusGate) { if (!token.IsCancellationRequested || stopping) { gameProcesses.Clear(); PublishGameMode(); } }
-                lock (statusGate) { connected = false; PublishRunStates(); }
-                EndWindowWatch(currentWatch); if (source is not null) engine.ReleaseSource(source);
+                EndWindowWatch(currentWatch);
+                lock (statusGate)
+                {
+                    connected = false;
+                    if (source is not null)
+                    {
+                        engine.ReleaseSource(source);
+                        // A replacement source starts unknown even when it watches the same resources.
+                        foreach (var key in keys) observationReasons.Remove(key);
+                    }
+                    PublishRunStates();
+                }
             }
             try { await Task.Delay(TimeSpan.FromSeconds(5), token); } catch (OperationCanceledException) { break; }
         }
