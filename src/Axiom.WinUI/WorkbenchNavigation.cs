@@ -21,6 +21,11 @@ internal sealed class WorkbenchNavigation
         _ => "返回任务列表"
     };
 
+    // The detail page owns a list cursor and scroll offset to return to.
+    // Reopening a hidden window must not refresh the list underneath it.
+    public Task RefreshOnActivationAsync(bool hasActivitySelection, Func<Task> refresh, Func<Task> refreshDetail) =>
+        Screen == Page.Activity && hasActivitySelection ? refreshDetail() : refresh();
+
     public void Open(Page screen) => current = new(screen);
 
     public void OpenDetail(string? name)

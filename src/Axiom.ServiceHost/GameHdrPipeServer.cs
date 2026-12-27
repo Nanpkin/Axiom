@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 
 namespace Axiom.ServiceHost;
@@ -7,27 +6,8 @@ namespace Axiom.ServiceHost;
 internal sealed class GameHdrPipeServer(GameHdrRuntime runtime, string sid, CancellationTokenSource exit)
 {
     private CancellationToken stopping => exit.Token;
-    private readonly HashSet<Task> clients = [];
-    private readonly object gate = new();
-
-    public async Task RunAsync()
-    {
-        while (!stopping.IsCancellationRequested)
-        {
-            var pipe = LocalPipeFactory.Create(GameHdrProtocol.HostPipe(sid), sid);
-            try { await pipe.WaitForConnectionAsync(stopping); }
-            catch (OperationCanceledException) { pipe.Dispose(); break; }
-            lock (gate)
-            {
-                clients.RemoveWhere(x => x.IsCompleted);
-                if (clients.Count >= 8) { pipe.Dispose(); continue; }
-                clients.Add(Task.Run(() => HandleAsync(pipe)));
-            }
-        }
-        Task[] pending;
-        lock (gate) pending = [.. clients];
-        await Task.WhenAll(pending);
-    }
+    public Task RunAsync() => LocalPipeFactory.ListenAsync(GameHdrProtocol.HostPipe(sid), sid, stopping,
+        pipe => Task.Run(() => HandleAsync(pipe)));
 
     private async Task HandleAsync(NamedPipeServerStream pipe)
     {
@@ -40,8 +20,7 @@ internal sealed class GameHdrPipeServer(GameHdrRuntime runtime, string sid, Canc
             try
             {
                 request = await GameHdrProtocol.ReadAsync(pipe, timeout.Token) ?? throw new EndOfStreamException();
-                string? clientSid = null;
-                pipe.RunAsClient(() => clientSid = WindowsIdentity.GetCurrent().User?.Value);
+                var clientSid = pipe.ReadClientSid();
                 if (clientSid != sid) throw new UnauthorizedAccessException("Client SID rejected.");
                 GameHdrPipePeer.RequireSameSession(pipe,
                     request.Type is "event" or "hello" ? "Axiom.SessionAgent.exe" : null);

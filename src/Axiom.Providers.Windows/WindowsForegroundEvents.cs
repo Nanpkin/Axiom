@@ -24,12 +24,22 @@ public sealed class WindowsForegroundEvents : IDisposable
     {
         var at = DateTimeOffset.UtcNow.ToFileTime(); GetWindowThreadProcessId(GetForegroundWindow(), out var pid); return new((int)pid, at);
     }
-    public WindowsForegroundEvents()
+    public WindowsForegroundEvents(CancellationToken token = default)
     {
-        lock (Gate) { shared ??= new Hub(); owner = shared; owner.Clients.Add(this); }
+        token.ThrowIfCancellationRequested();
+        lock (Gate)
+        {
+            if (shared?.Ready.Abandoned == true)
+            {
+                if (!shared.Stopped.Task.IsCompleted) throw new IOException("前台通知源仍在清理。");
+                shared = null;
+            }
+            owner = shared ??= new Hub();
+            owner.Clients.Add(this);
+        }
         try
         {
-            owner.Ready.Task.GetAwaiter().GetResult();
+            owner.Ready.Wait(token);
             lock (Gate)
             {
                 if (owner.Stopped.Task.IsCompleted) throw new IOException("前台通知源已停止。");
@@ -48,6 +58,7 @@ public sealed class WindowsForegroundEvents : IDisposable
             if (disposed) return; disposed = true; queue.Writer.TryComplete(); owner.Clients.Remove(this);
             if (owner.Clients.Count == 0)
             {
+                if (owner.Ready.Abandon()) return;
                 last = true; if (ReferenceEquals(shared, owner)) shared = null;
                 if (!owner.Stopped.Task.IsCompleted) PostThreadMessage(owner.ThreadId, 0x12, 0, 0);
             }
@@ -57,7 +68,7 @@ public sealed class WindowsForegroundEvents : IDisposable
     private sealed class Hub
     {
         internal readonly HashSet<WindowsForegroundEvents> Clients = [];
-        internal readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly NotificationStartup Ready = new();
         internal readonly TaskCompletionSource Stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal uint ThreadId;
         private readonly Callback callback;
@@ -67,8 +78,7 @@ public sealed class WindowsForegroundEvents : IDisposable
             ThreadId = GetCurrentThreadId(); PeekMessage(out _, 0, 0, 0, 0);
             var hook = SetWinEventHook(3, 3, 0, callback, 0, 0, 0);
             if (hook == 0) { Ready.TrySetException(new Win32Exception(Marshal.GetLastWin32Error())); Stopped.TrySetResult(); return; }
-            Ready.TrySetResult();
-            try { while (GetMessage(out _, 0, 0, 0) > 0) { } }
+            try { if (Ready.TrySetResult()) while (GetMessage(out _, 0, 0, 0) > 0) { } }
             finally
             {
                 UnhookWinEvent(hook);

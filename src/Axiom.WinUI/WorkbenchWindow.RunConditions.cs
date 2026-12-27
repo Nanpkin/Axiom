@@ -11,12 +11,22 @@ public sealed partial class WorkbenchWindow
 {
     private CancellationTokenSource? runStatesStop;
     private bool runStatesFailed;
+    private bool ruleRefreshQueued;
+
+    private void QueueRuleRefresh()
+    {
+        if (renderQueued || ruleRefreshQueued || updateRuleRows is null) return;
+        ruleRefreshQueued = true;
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            ruleRefreshQueued = false;
+            if (!renderQueued && !closed && !hidden && page == Page.Rules && !editing) updateRuleRows?.Invoke();
+        })) ruleRefreshQueued = false;
+    }
 
     private TaskRunStatus? RunState(AutomationTask task) => runStatesFailed || status is null || status.RunStates.IsDefault
         ? null : status.RunStates.FirstOrDefault(state => state.TaskId == task.Id);
-    private string TaskStateLabel(AutomationTask task) => task.Paused ? "手动暂停" :
-        RunState(task) is { AutomaticallyPaused: true } ? "自动暂停" :
-        task.RunConditions is not null && RunState(task) is null ? "状态未确认" : "已启用";
+    private string TaskStateLabel(AutomationTask task) => RuleRowStatus.Describe(task, RunState(task)).Label;
 
     private UIElement BuildRunConditionsEditor()
     {
@@ -104,7 +114,7 @@ public sealed partial class WorkbenchWindow
                     var available = update.DetectionAvailable ?? status.DetectionAvailable;
                     var changed = runStatesFailed || status.DetectionAvailable != available || status.RunStates.IsDefault || !status.RunStates.SequenceEqual(updated);
                     status = status with { RunStates = updated, DetectionAvailable = available }; runStatesFailed = false;
-                    if (changed) Render();
+                    if (changed) QueueRuleRefresh();
                 });
             }
         }
@@ -114,7 +124,8 @@ public sealed partial class WorkbenchWindow
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (closed || lifetime.IsCancellationRequested || !ReferenceEquals(runStatesStop, lifetime)) return;
-                runStatesFailed = true; ShowNotice("自动暂停状态连接中断，请刷新核对。"); Render();
+                runStatesFailed = true; ShowNotice("自动暂停状态连接中断，请刷新核对。");
+                QueueRuleRefresh();
             });
         }
         finally { lifetime.Dispose(); }

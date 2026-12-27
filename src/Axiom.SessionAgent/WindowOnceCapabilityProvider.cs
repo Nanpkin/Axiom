@@ -14,7 +14,7 @@ internal sealed class WindowOnceCapabilityProvider : ISessionCapabilityProvider
         WindowsSessionEvents? clock = null; var snapshotPublished = false;
         try
         {
-            clock = new WindowsSessionEvents(clockOnly: true);
+            clock = new WindowsSessionEvents(clockOnly: true, token: token);
             publish(new(true, [.. resources.Select(r => new ProviderSample(r, StateQuality.Known, "axiom.event-count", 1, Number: 0))])); snapshotPublished = true;
             await WindowOnceEventSource.RunAsync([.. groups.Select(g => g.Key)], clock.ClockChanges, (spec, count) =>
                 publish(new(false, [.. groups.Single(g => g.Key == spec).Select(r => new ProviderSample(r, StateQuality.Known, "axiom.event-count", 1, Number: count))])), token);

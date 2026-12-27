@@ -8,7 +8,7 @@ public static class WindowsHdrDisplayProbe
     private const uint OnlyActivePaths = 2;
     private const int AdvancedColorInfo2 = 15;
 
-    public static IReadOnlyList<HdrDisplaySnapshot> ReadActiveDisplays()
+    private static DisplayPath[] ReadActivePaths()
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
 
@@ -27,49 +27,56 @@ public static class WindowsHdrDisplayProbe
                 if (error == 122) continue; // Topology changed between sizing and query.
                 if (error != 0) throw new InvalidOperationException($"QueryDisplayConfig failed: {error}");
 
-                var result = new List<HdrDisplaySnapshot>();
-                for (var i = 0; i < pathCount; i++)
-                {
-                    if ((paths[i].Flags & 1) == 0) continue;
-                    var target = paths[i].Target;
-                    var info = new HdrInfo2
-                    {
-                        Header = new DeviceInfoHeader
-                        {
-                            Type = AdvancedColorInfo2,
-                            Size = (uint)Marshal.SizeOf<HdrInfo2>(),
-                            Adapter = target.Adapter,
-                            Id = target.Id
-                        }
-                    };
-                    var infoError = DisplayConfigGetDeviceInfo(ref info);
-                    var id = $"{target.Adapter.HighPart:X8}{target.Adapter.LowPart:X8}/{target.Id}";
-                    var name = new TargetNamePacket
-                    {
-                        Header = new DeviceInfoHeader
-                        {
-                            Type = 2,
-                            Size = (uint)Marshal.SizeOf<TargetNamePacket>(),
-                            Adapter = target.Adapter,
-                            Id = target.Id
-                        },
-                        FriendlyName = string.Empty,
-                        DevicePath = string.Empty
-                    };
-                    var nameError = DisplayConfigGetDeviceInfo(ref name);
-                    var friendly = nameError == 0 ? name.FriendlyName.TrimEnd('\0') : id;
-                    var devicePath = nameError == 0 ? name.DevicePath.TrimEnd('\0') : string.Empty;
-                    result.Add(infoError == 0
-                        ? new HdrDisplaySnapshot(id, friendly, devicePath, (info.Flags & (1u << 4)) != 0,
-                            (info.Flags & (1u << 5)) != 0, info.ActiveColorMode == 2, null)
-                        : new HdrDisplaySnapshot(id, friendly, devicePath, null, null, null,
-                            $"DisplayConfigGetDeviceInfo(HDR) failed: {infoError}"));
-                }
-                return result;
+                return [.. paths.Take((int)pathCount).Where(path => (path.Flags & 1) != 0)];
             }
             finally { Marshal.FreeHGlobal(modes); }
         }
         throw new InvalidOperationException("Display topology changed repeatedly during probe.");
+    }
+
+    internal static bool? ReadExternalDisplay() => WindowsExternalDisplay.Classify(
+        ReadActivePaths().Select(path => (path.Target.OutputTechnology, path.Target.TargetAvailable != 0)));
+
+    public static IReadOnlyList<HdrDisplaySnapshot> ReadActiveDisplays()
+    {
+        var result = new List<HdrDisplaySnapshot>();
+        foreach (var path in ReadActivePaths())
+        {
+            var target = path.Target;
+            var info = new HdrInfo2
+            {
+                Header = new DeviceInfoHeader
+                {
+                    Type = AdvancedColorInfo2,
+                    Size = (uint)Marshal.SizeOf<HdrInfo2>(),
+                    Adapter = target.Adapter,
+                    Id = target.Id
+                }
+            };
+            var infoError = DisplayConfigGetDeviceInfo(ref info);
+            var id = $"{target.Adapter.HighPart:X8}{target.Adapter.LowPart:X8}/{target.Id}";
+            var name = new TargetNamePacket
+            {
+                Header = new DeviceInfoHeader
+                {
+                    Type = 2,
+                    Size = (uint)Marshal.SizeOf<TargetNamePacket>(),
+                    Adapter = target.Adapter,
+                    Id = target.Id
+                },
+                FriendlyName = string.Empty,
+                DevicePath = string.Empty
+            };
+            var nameError = DisplayConfigGetDeviceInfo(ref name);
+            var friendly = nameError == 0 ? name.FriendlyName.TrimEnd('\0') : id;
+            var devicePath = nameError == 0 ? name.DevicePath.TrimEnd('\0') : string.Empty;
+            result.Add(infoError == 0
+                ? new HdrDisplaySnapshot(id, friendly, devicePath, (info.Flags & (1u << 4)) != 0,
+                    (info.Flags & (1u << 5)) != 0, info.ActiveColorMode == 2, null)
+                : new HdrDisplaySnapshot(id, friendly, devicePath, null, null, null,
+                    $"DisplayConfigGetDeviceInfo(HDR) failed: {infoError}"));
+        }
+        return result;
     }
 
     /// <summary>Applies an absolute HDR value to one previously discovered monitor and reads it back.</summary>

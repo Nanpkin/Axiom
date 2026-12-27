@@ -24,8 +24,13 @@ public sealed partial class WorkbenchWindow
         if (trayTool is not null)
         {
             body.Children.Add(Text($"{trayTool.Settings.Executables.Length} 个程序 · {TrayModeText(trayTool.Settings.Mode)} · 最多等待 {trayTool.Settings.WaitSeconds} 秒", 13, Muted));
-            body.Children.Add(Text(trayTool.State, 13, trayTool.LastStatus is OutcomeStatus.Failed or OutcomeStatus.Unknown or OutcomeStatus.Rejected ? Amber : Muted));
-            if (trayTool.LastRunUtc is { } at) body.Children.Add(Text($"上次结果：{TrayResultText(trayTool.LastStatus)} · {at.ToLocalTime():MM-dd HH:mm:ss}（详情见活动记录）", 12, Muted));
+            body.Children.Add(Text(trayTool.State, 13, Muted));
+            if (trayTool.LastRunUtc is { } at)
+            {
+                var color = trayTool.LastStatus == OutcomeStatus.Succeeded ? Muted : Amber;
+                body.Children.Add(Text($"上次检查 · {at.ToLocalTime():MM-dd HH:mm:ss} · {TrayResultText(trayTool.LastStatus)}", 12, color));
+                if (trayTool.LastResult is { Length: > 0 } result) body.Children.Add(Text(result, 12, color));
+            }
         }
         if (trayToolError is not null) body.Children.Add(Text(trayToolError, 12, Amber));
         body.Children.Add(Help("开启或启用时保存名单，会先处理当前图标一次；之后按所选模式运行。关闭窗口不影响，关闭工具会停止未来操作。"));
@@ -34,14 +39,21 @@ public sealed partial class WorkbenchWindow
         var hide = Action("立即隐藏"); hide.IsEnabled = reachable && trayTool?.Settings.Enabled == true;
         ToolTipService.SetToolTip(hide, "启用工具后，可手动再处理当前图标一次。");
         hide.Click += async (_, _) => await RunTrayToolAsync(); actions.Children.Add(hide);
-        var refresh = Action("刷新结果"); refresh.IsEnabled = reachable;
+        var refresh = Action("读取后台状态"); refresh.IsEnabled = reachable;
+        ToolTipService.SetToolTip(refresh, "只读取监听状态和上次检查结果，不重新检查或隐藏图标。");
         refresh.Click += async (_, _) => { if (busy) return; SetBusy(true); try { await ReadTrayToolAsync(); } finally { SetBusy(false); Render(); } };
         actions.Children.Add(refresh); body.Children.Add(actions);
-        body.Children.Add(Text("隐藏后托盘菜单和气泡通知可能不可用。关闭不恢复已隐藏图标；可重新打开或重启目标软件恢复。", 12, Amber));
+        body.Children.Add(Text("上次检查汇总各程序当时的结果，详情见活动记录。隐藏后菜单和通知可能不可用。关闭工具不会恢复图标，可重启目标程序恢复。", 12, Amber));
         content.Children.Add(Card(body));
     }
     private static string TrayModeText(string mode) => mode == TrayTool.Continuous ? "持续隐藏" : "启动时隐藏一次";
-    private static string TrayResultText(OutcomeStatus? status) => status == OutcomeStatus.Succeeded ? "本次已完成" : status == OutcomeStatus.Unknown ? "未确认" : "本次未完成";
+    private static string TrayResultText(OutcomeStatus? status) => status switch
+    {
+        OutcomeStatus.Succeeded => "检查已完成",
+        OutcomeStatus.Failed => "未全部完成",
+        OutcomeStatus.Rejected => "请求未执行",
+        _ => "结果未确认，请在活动记录中查看各程序的处理详情"
+    };
     private async Task ReadTrayToolAsync()
     {
         try
@@ -60,7 +72,7 @@ public sealed partial class WorkbenchWindow
             var response = await WorkbenchClient.RequestAsync(new(1, "save-tray-tool", Guid.NewGuid().ToString("N"), TraySettings: settings));
             if (response.Type != "tray-tool" || response.TrayTool is null) throw new InvalidOperationException(response.Error ?? "托盘设置保存未确认。");
             trayTool = response.TrayTool; trayToolError = null;
-            ShowNotice(settings.Enabled ? "设置已保存，已请求处理当前图标；请刷新查看执行结果。" : "设置已保存；工具已关闭，名单保留。", true); return true;
+            ShowNotice(settings.Enabled ? "设置已保存，已请求处理当前图标。稍后点“读取后台状态”查看结果。" : "设置已保存；工具已关闭，名单保留。", true); return true;
         }
         catch (Exception error) { await ReadTrayToolAsync(); trayToolError = error.Message; ShowNotice(error.Message); return false; }
         finally { SetBusy(false); Render(); }
@@ -73,7 +85,7 @@ public sealed partial class WorkbenchWindow
             var response = await WorkbenchClient.RequestAsync(new(1, "run-tray-tool", Guid.NewGuid().ToString("N"), ExpectedVersion: trayTool.Settings.Version));
             if (response.Type != "tray-tool" || response.TrayTool is null) throw new InvalidOperationException(response.Error ?? "隐藏请求未确认。");
             trayTool = response.TrayTool; trayToolError = null;
-            ShowNotice("已请求隐藏当前图标，执行结果尚未确认；请刷新结果。", true);
+            ShowNotice("已请求隐藏当前图标，执行结果尚未确认。稍后点“读取后台状态”查看结果。", true);
         }
         catch (Exception error) { trayToolError = error.Message; ShowNotice(error.Message); }
         finally { SetBusy(false); Render(); }
@@ -103,7 +115,7 @@ public sealed partial class WorkbenchWindow
             body.Children.Add(Help($"填写 1–{TrayCapabilities.MaximumWaitSeconds} 的整数秒。已有图标立即隐藏；尚未出现时，最多等待所设秒数的系统通知。每个程序分别等待，超时会说明未找到。开机启动较慢可设为 60 秒；这不是固定延迟。"));
             var toggle = new ToggleSwitch { Header = "启用托盘管理", OnContent = "已启用", OffContent = "已关闭", IsOn = enabled };
             toggle.Toggled += (_, _) => enabled = toggle.IsOn; body.Children.Add(toggle);
-            body.Children.Add(Text("启用或启用时保存会处理当前图标一次。关闭只停止未来操作，不恢复已隐藏图标。系统版本、权限或未知图标身份可能使识别/隐藏失败，结果会说明。", 12, Amber));
+            body.Children.Add(Text("开启工具或在启用时保存设置，都会处理当前图标一次。关闭只停止未来操作，不恢复已隐藏图标。系统版本、权限或未知图标身份可能使识别/隐藏失败，结果会说明。", 12, Amber));
             body.Children.Add(Text($"已选择 {selection.Names.Count} 个程序", 13, Ink, true));
             var rows = Column(6);
             foreach (var path in selection.Names.ToArray())
@@ -118,7 +130,7 @@ public sealed partial class WorkbenchWindow
             buttons.Children.Add(tray); buttons.Children.Add(batch); buttons.Children.Add(browse); body.Children.Add(buttons);
             if (trayTool.LastResult is { } result)
             {
-                body.Children.Add(Text($"上次执行：{TrayResultText(trayTool.LastStatus)} · {trayTool.LastRunUtc?.ToLocalTime():MM-dd HH:mm:ss}", 12, Muted));
+                body.Children.Add(Text($"上次检查 · {TrayResultText(trayTool.LastStatus)} · {trayTool.LastRunUtc?.ToLocalTime():MM-dd HH:mm:ss}", 12, Muted));
                 body.Children.Add(new ScrollViewer { Content = Text(result, 12, trayTool.LastStatus == OutcomeStatus.Succeeded ? Muted : Amber), MaxHeight = 100, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
             }
             var error = Text("", 12, Amber); body.Children.Add(error);

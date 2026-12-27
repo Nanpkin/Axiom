@@ -13,7 +13,7 @@ public static class WindowsUsageWindows
     {
         using var current = Process.GetCurrentProcess(); using var identity = WindowsIdentity.GetCurrent();
         var sid = identity.User?.Value ?? throw new UnauthorizedAccessException(); var session = current.SessionId;
-        using var source = new WindowsWindowEvents();
+        using var source = new WindowsWindowEvents(token: token);
         var history = new UsageWindowHistory();
         Exception? failure = null;
         if (!EnumWindows((window, _) => { try { Read(window, true); return true; } catch (Exception error) { failure = error; return false; } }, 0))

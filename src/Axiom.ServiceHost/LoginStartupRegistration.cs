@@ -72,7 +72,7 @@ internal interface ILoginTaskRegistration
 [SupportedOSPlatform("windows")]
 internal sealed class ElevatedLoginTask : ILoginTaskRegistration
 {
-    private readonly string sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException("No user SID.");
+    private readonly string sid = LocalUserPipe.ReadCurrentSid() ?? throw new UnauthorizedAccessException("No user SID.");
     private string Name => "Axiom-" + sid;
 
     public (bool Registered, bool CurrentLocation) Read(string launcherPath)

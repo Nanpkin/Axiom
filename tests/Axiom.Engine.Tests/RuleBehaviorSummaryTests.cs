@@ -18,6 +18,30 @@ public sealed class RuleBehaviorSummaryTests
     private static readonly TaskCapability Brightness = BuiltInBrightnessCapabilities.Descriptor with { SupportsTimeWindow = true };
     private static readonly TaskCapability Running = new ProcessRunningTaskDetection().Descriptor;
 
+    [Theory]
+    [InlineData("external", "有外接显示器参与显示")]
+    [InlineData("internal-only", "仅内置显示器参与显示")]
+    [InlineData("future", "外接显示器条件待确认")]
+    public void SummarizesScreenAndVolumeWithoutIdentifiers(string state, string expected)
+    {
+        var screen = ExternalDisplayCapabilities.Descriptor;
+        var volume = OutputVolumeCapabilities.Descriptor with { SupportsTimeWindow = true };
+        var draft = new TaskEditorState();
+        var catalog = Catalog(screen, volume);
+        draft.Select(screen, catalog.Combinations);
+        draft.Select(volume, catalog.Combinations);
+        draft.SetParameter(TaskCapabilityKind.Detection, "state", state);
+        var key = new string('A', 64);
+        draft.SetParameter(TaskCapabilityKind.Action, OutputVolumeCapabilities.Field, key);
+        var summary = RuleBehaviorSummary.Describe(draft, catalog);
+        Assert.Contains(expected, summary);
+        Assert.Contains("仅限所选设备", summary);
+        Assert.Contains("30%", summary);
+        Assert.DoesNotContain(key, summary);
+        draft.SetParameter(TaskCapabilityKind.Action, OutputVolumeCapabilities.Field, OutputVolumeCapabilities.Unbound);
+        Assert.Contains("需重新选择设备", RuleBehaviorSummary.Describe(draft, catalog));
+    }
+
     [Fact]
     public void SummarizesDraftWithoutMutatingItAndSeparatesDetectionFromExecution()
     {

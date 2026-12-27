@@ -13,16 +13,16 @@ public static class WindowsWindowPresence
     {
         using var process = Process.GetCurrentProcess(); using var identity = WindowsIdentity.GetCurrent();
         var sid = identity.User?.Value ?? throw new UnauthorizedAccessException(); var session = process.SessionId;
-        using var source = new WindowsWindowEvents(lifecycleOnly: true);
+        using var source = new WindowsWindowEvents(lifecycleOnly: true, token: token);
         var state = new WindowPresenceState(names);
         Exception? enumerationFailure = null;
         if (!EnumWindows((window, _) => { try { Read(window); return true; } catch (Exception error) { enumerationFailure = error; return false; } }, 0))
             throw enumerationFailure ?? new Win32Exception(Marshal.GetLastWin32Error());
-        var previous = state.Samples(); publish(previous);
+        publish(state.Changes());
         await foreach (var window in source.Reader.ReadAllAsync(token))
         {
-            Read(window); var samples = state.Samples();
-            if (!samples.SequenceEqual(previous)) { publish(samples); previous = samples; }
+            Read(window); var changes = state.Changes();
+            if (changes.Length != 0) publish(changes);
         }
         throw new IOException("窗口通知已结束，检测状态未知。");
 

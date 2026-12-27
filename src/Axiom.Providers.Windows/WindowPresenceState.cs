@@ -7,7 +7,15 @@ public sealed class WindowPresenceState
 {
     private readonly string[] names;
     private readonly Dictionary<nint, (string? Name, bool Known)> windows = [];
+    private readonly Dictionary<string, bool?> sent = new(StringComparer.OrdinalIgnoreCase);
     public WindowPresenceState(string[] names) => this.names = names;
+    // Samples are sorted visible-first. Key by name so reordering never creates false edges.
+    internal WindowPresenceValue[] Changes() => [.. Samples().Where(sample =>
+    {
+        if (sent.TryGetValue(sample.ProcessName, out var previous) && previous == sample.Visible) return false;
+        sent[sample.ProcessName] = sample.Visible;
+        return true;
+    })];
     public void Set(nint window, bool visible, string? name, bool known)
     {
         if (!visible || name is not null && !names.Contains(name, StringComparer.OrdinalIgnoreCase)) { windows.Remove(window); return; }

@@ -22,8 +22,8 @@ internal sealed partial class PluginTaskRuntime
     private readonly CancellationTokenSource trayLifetime = new();
     private CancellationTokenSource? trayMonitorCancel;
     private Task? trayMonitor, trayFlush;
-    private long? trayPendingVersion;
-    private bool trayPendingAutomatic, trayMonitoring;
+    private long? trayPendingVersion, trayMonitoringVersion;
+    private bool trayPendingAutomatic;
     private string? trayState, trayResult;
     private DateTimeOffset? trayLastRun;
     private OutcomeStatus? trayLastStatus;
@@ -88,8 +88,14 @@ internal sealed partial class PluginTaskRuntime
             var settings = task is null ? new TrayToolSettings(0, false, TrayTool.Startup, []) : new(task.Version, !task.Paused,
                 task.Detection.Parameters["mode"], TrayCapabilities.ValidateTargets(task.Action),
                 int.Parse(task.Action.Parameters["waitSeconds"], CultureInfo.InvariantCulture));
-            var state = task is null ? "尚未配置；先选择需要隐藏托盘图标的程序。" : task.Paused ? "已关闭；名单保留，不恢复已隐藏图标。" :
-                trayState ?? "等待后台和会话程序准备好，再处理当前图标。";
+            // Listening and the previous batch have independent lifetimes. A failed
+            // item does not unsubscribe the watcher, and a receipt cannot prove readiness.
+            var state = task is null ? "尚未配置；先选择需要隐藏托盘图标的程序。" :
+                task.Paused ? "已关闭，保留名单，不恢复已隐藏图标。" :
+                stopping ? "后台正在停止。" :
+                settings.Mode == TrayTool.Continuous
+                    ? (trayMonitoringVersion == task.Version ? "正在监听图标重新出现。" : "持续隐藏已启用，等待监听就绪。") + trayState
+                    : trayState ?? "等待后台和会话程序准备好，再处理当前图标。";
             return new(settings, state, trayRunning, trayLastRun, trayLastStatus, trayResult);
         }
     }
@@ -201,9 +207,13 @@ internal sealed partial class PluginTaskRuntime
             if (origin is not null && task is not null && !task.Paused && IsTrayToolTask(task) && task.Version == origin.RuleVersion && trayRunVersion == task.Version)
             {
                 trayRunning = false; trayLastRun = DateTimeOffset.UtcNow; trayLastStatus = outcome.Status; trayResult = ActivityText.Summary(outcome.Reason);
-                trayState = outcome.Status == OutcomeStatus.Succeeded ? task.Detection.Parameters["mode"] == TrayTool.Continuous
-                    ? trayMonitoring ? "托盘检查已完成；正在监听图标重新出现。" : "托盘检查已完成；持续监听尚未就绪。"
-                    : "托盘检查已完成；等待下次 Axiom 后台启动。" : "本次隐藏未完成或未确认；可查看结果并重试。";
+                trayState = task.Detection.Parameters["mode"] == TrayTool.Continuous ? null : outcome.Status switch
+                {
+                    OutcomeStatus.Succeeded => "托盘检查已完成，等待下次 Axiom 后台启动。",
+                    OutcomeStatus.Unknown => "本次检查结果未确认，请查看活动记录。",
+                    OutcomeStatus.Rejected => "本次请求未执行，请查看活动记录。",
+                    _ => "本次检查未全部完成，请查看活动记录。"
+                };
             }
         }
         return outcome;
@@ -213,7 +223,7 @@ internal sealed partial class PluginTaskRuntime
         trayMonitorCancel?.Cancel();
         if (trayMonitor is not null) await trayMonitor;
         trayMonitorCancel?.Dispose(); trayMonitorCancel = null; trayMonitor = null;
-        lock (statusGate) trayMonitoring = false;
+        lock (statusGate) trayMonitoringVersion = null;
         if (stopping || task is null || !IsTrayToolTask(task) || task.Paused || task.Detection.Parameters["mode"] != TrayTool.Continuous) return;
         trayMonitorCancel = CancellationTokenSource.CreateLinkedTokenSource(trayLifetime.Token);
         trayMonitor = MonitorTrayAsync(task, trayMonitorCancel.Token);
@@ -241,10 +251,12 @@ internal sealed partial class PluginTaskRuntime
                     lock (statusGate)
                     {
                         if (token.IsCancellationRequested || stopping || TrayTask()?.Version != task.Version) return;
-                        trayMonitoring = true;
-                        if (sequence == 0 && !trayRunning && trayPendingVersion is null && trayLastStatus == OutcomeStatus.Succeeded)
-                            trayState = "托盘检查已完成；正在监听图标重新出现。";
-                        if (sample.Boolean == false && trayPendingVersion == task.Version && trayPendingAutomatic) trayPendingVersion = null;
+                        trayMonitoringVersion = task.Version;
+                        if (sample.Boolean == false && trayPendingVersion == task.Version && trayPendingAutomatic)
+                        {
+                            trayPendingVersion = null;
+                            if (!trayRunning) trayState = null;
+                        }
                         if (sequence == 0 ? connectedOnce && sample.Boolean == true : sample.Number > counter && sample.Boolean == true)
                             QueueTrayTrigger(task.Version, true);
                     }
@@ -254,11 +266,7 @@ internal sealed partial class PluginTaskRuntime
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
                 if (token.IsCancellationRequested) break;
-                lock (statusGate)
-                {
-                    trayMonitoring = false;
-                    trayState = "持续监听中断：" + error.Message + " 后台会尝试重新连接；尚未确认持续隐藏正常。";
-                }
+                lock (statusGate) trayMonitoringVersion = null;
                 Record("托盘持续监听中断", error.Message, ActivityLevel.Warning);
             }
             // Existing provider reconnect policy; this retries transport only, never enumerates or hides on a timer.

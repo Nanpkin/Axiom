@@ -29,6 +29,7 @@ internal sealed partial class PluginTaskRuntime
         public Task? Release;
         public long Sequence;
         public string? Target;
+        public TrayFollow? Follow;
         public bool Connected;
         public string? CapturedSelection;
         public bool ReleaseConfirmed;
@@ -73,7 +74,7 @@ internal sealed partial class PluginTaskRuntime
         }
     }
     private (SettingLease? Lease, bool First, string? Error) ClaimSettingLease(ResourceKey key, long generation,
-        string? selection, TimeSpan operationTimeout, NamedPipeClientStream candidate, ActivityRule[]? rules)
+        string? selection, TimeSpan operationTimeout, NamedPipeClientStream candidate, ActivityRule[]? rules, TrayFollow? follow)
     {
         lock (settingGate)
         {
@@ -82,7 +83,7 @@ internal sealed partial class PluginTaskRuntime
             if (item.FailedGeneration == generation)
                 return (null, false, "本轮设置租约未确认；等待新条件或暂停后启用，不自动重试。");
             var first = item.Lease is null;
-            if (first) { item.Lease = new(candidate) { CapturedSelection = selection }; settingLeases.Add(item.Lease); }
+            if (first) { item.Lease = new(candidate) { CapturedSelection = selection, Follow = follow }; settingLeases.Add(item.Lease); }
             item.Lease!.OperationTimeout = operationTimeout;
             item.Lease.Rules = rules;
             return (item.Lease, first, null);
@@ -133,7 +134,10 @@ internal sealed partial class PluginTaskRuntime
             }
         }
         var candidate = Client();
-        var claim = ClaimSettingLease(desired.Key, desired.Generation, selection, operationTimeout, candidate, rules);
+        var follow = invocation.CapabilityId == ConditionRestoreCapabilities.TrayVisibility &&
+            invocation.Parameters.GetValueOrDefault("followCondition") == "true"
+            ? new TrayFollow(id.ToString("N"), desired.Target.Text, invocation.Parameters.GetValueOrDefault("visible") == "true", rules) : null;
+        var claim = ClaimSettingLease(desired.Key, desired.Generation, selection, operationTimeout, candidate, rules, follow);
         if (!claim.First) candidate.Dispose();
         if (claim.Lease is not { } lease) return new(OutcomeStatus.Failed, claim.Error!, id, FailureKind.Permanent);
         var first = claim.First;
@@ -174,7 +178,8 @@ internal sealed partial class PluginTaskRuntime
             var authorization = SettingAuthorizationState(desired.Key, lease, desired.Generation);
             if (authorization == 0) throw new OperationCanceledException("设置条件已结束。");
             if (authorization == 1) return new(OutcomeStatus.Rejected, "设置代际已变化；原租约供当前代际更新，不将旧回执报告为当前结果。", id);
-            Record(invocation.Parameters.GetValueOrDefault("followCondition") == "true" ? "托盘跟随已启用" : "条件设置已确认", receipt.Reason!, ActivityLevel.Success, rules: rules);
+            if (lease.Follow is { } policy) AcceptTrayFollow(desired.Key, policy, receipt.Reason!);
+            else Record("条件设置已确认", receipt.Reason!, ActivityLevel.Success, rules: rules);
             return new(OutcomeStatus.Succeeded, receipt.Reason!, id);
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))

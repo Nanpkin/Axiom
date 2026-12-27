@@ -18,7 +18,7 @@ internal sealed class WindowStateDetectionCapabilityProvider(Func<string[], IWin
         IWindowStateApi? api = null;
         try
         {
-            api = (connect ?? ConnectWindows)(paths);
+            api = connect is null ? ConnectWindows(paths, token) : connect(paths);
             await WindowStateObservation.ObserveAsync(api, paths, values =>
             {
                 foreach (var value in values)
@@ -40,10 +40,10 @@ internal sealed class WindowStateDetectionCapabilityProvider(Func<string[], IWin
         }
         finally { api?.Dispose(); }
     }
-    private static IWindowStateApi ConnectWindows(string[] paths)
+    private static IWindowStateApi ConnectWindows(string[] paths, CancellationToken token)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("窗口状态检测需要Windows。");
-        return new WindowsWindowState(paths);
+        return new WindowsWindowState(paths, token);
     }
     public Task<(OutcomeStatus Status, string Reason)> InvokeAsync(TaskInvocation invocation, CancellationToken token) => throw new ArgumentException("窗口状态条件只能作为检测。");
 }

@@ -15,7 +15,7 @@ public static class WindowsBluetoothDevices
 
     public static async Task ObserveAsync(string[] names, Action<BluetoothDeviceValue[], bool> publish, CancellationToken token)
     {
-        using var system = new WindowsSessionEvents();
+        using var system = new WindowsSessionEvents(token: token);
         while (true)
         {
             token.ThrowIfCancellationRequested();

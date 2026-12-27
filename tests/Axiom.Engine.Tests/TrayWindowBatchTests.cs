@@ -1,9 +1,64 @@
+using System.Diagnostics;
+using System.Threading.Channels;
 using Axiom.Providers.Windows;
 
 namespace Axiom.Engine.Tests;
 
 public sealed class TrayWindowBatchTests
 {
+    [Fact]
+    public async Task BurstUsesOneFixedDeadlineAndChangesDuringScanRemainPending()
+    {
+        var events = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
+        var clock = new ManualTimeProvider();
+        using var stop = new CancellationTokenSource();
+        events.Writer.TryWrite(true);
+        var first = TrayWindowBatch.WaitForChangeAsync(events.Reader, clock, stop.Token);
+        clock.Advance(TimeSpan.FromMilliseconds(31));
+        for (var i = 0; i < 100; i++) events.Writer.TryWrite(true);
+        Assert.False(first.IsCompleted);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await first.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(events.Reader.TryPeek(out _));
+        events.Writer.TryWrite(true); // During the scan.
+        var next = TrayWindowBatch.WaitForChangeAsync(events.Reader, clock, stop.Token);
+        Assert.Single(clock.ScheduledDelays());
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => next);
+        Assert.Empty(clock.ScheduledDelays());
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void OneProcessSnapshotKeepsOnlyExactImageMatchesAndReleasesCandidatesOnCancellation()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var path = Environment.ProcessPath!;
+        var other = Path.Combine(Path.GetTempPath(), "synthetic", Path.GetFileName(path));
+        var targets = new Dictionary<string, List<Process>>(StringComparer.OrdinalIgnoreCase)
+            { [path] = [], [other] = [] };
+        using var stop = new CancellationTokenSource();
+        var calls = 0;
+        try
+        {
+            WindowsProgramControl.CollectTrayProcesses(targets, stop.Token, () =>
+            {
+                calls++;
+                return [Process.GetCurrentProcess()];
+            });
+            Assert.Equal(1, calls);
+            Assert.Equal(Environment.ProcessId, Assert.Single(targets[path]).Id);
+            Assert.Empty(targets[other]);
+            using var first = Process.GetCurrentProcess();
+            using var last = Process.GetCurrentProcess();
+            var handles = new[] { first.SafeHandle, last.SafeHandle };
+            Assert.Throws<OperationCanceledException>(() => WindowsProgramControl.CollectTrayProcesses(targets, stop.Token,
+                () => { stop.Cancel(); return [first, last]; }));
+            Assert.All(handles, handle => Assert.True(handle.IsClosed));
+        }
+        finally { foreach (var matches in targets.Values) foreach (var process in matches) process.Dispose(); }
+    }
+
     [Fact]
     public void SingleTraversalSeparatesTargetsAndDoesNotReuseStaleHandles()
     {

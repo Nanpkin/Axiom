@@ -73,7 +73,8 @@ public sealed class SqliteGameHdrStore : IDisposable
                 using var count = connection.CreateCommand();
                 count.Transaction = transaction;
                 count.CommandText = "SELECT COUNT(*) FROM game_hdr_rules;";
-                if (Convert.ToInt64(count.ExecuteScalar()) >= 32) throw new InvalidOperationException("最多保存 32 条游戏规则。 ");
+                if (Convert.ToInt64(count.ExecuteScalar()) >= GameHdrProtocol.MaximumRules)
+                    throw new InvalidOperationException($"最多保存 {GameHdrProtocol.MaximumRules} 条游戏规则。");
             }
             var saved = rule with { Version = checked(version + 1) };
             using var write = connection.CreateCommand();

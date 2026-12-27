@@ -71,7 +71,7 @@ public sealed partial class WorkbenchWindow : Window
         shell = BuildShell();
         Content = shell;
         InitializeTheme();
-        Closed += (_, _) => { closed = true; pendingUsageLease?.Dispose(); usageLease?.Dispose(); StopRunStatesWatch(); };
+        Closed += (_, _) => { closed = true; updateRuleRows = null; pendingUsageLease?.Dispose(); usageLease?.Dispose(); StopRunStatesWatch(); };
         AppWindow.Closing += async (_, args) =>
         {
             if (closingConfirmed) return;
@@ -104,7 +104,7 @@ public sealed partial class WorkbenchWindow : Window
                 fade.Duration = TimeSpan.FromMilliseconds(160);
                 visual.StartAnimation("Opacity", fade);
             }
-            await RefreshAsync();
+            await route.RefreshOnActivationAsync(selectedActivity is not null, RefreshAsync, LoadActivityDetailAsync);
         };
         Render();
     }
@@ -112,6 +112,7 @@ public sealed partial class WorkbenchWindow : Window
     private void HideWorkbench()
     {
         hidden = true;
+        updateRuleRows = null;
         pendingUsageLease?.Dispose(); pendingUsageLease = null;
         usageLease?.Dispose(); usageLease = null;
         StopRunStatesWatch();
@@ -384,6 +385,7 @@ public sealed partial class WorkbenchWindow : Window
         footer.Visibility = route.InEditor ? Visibility.Visible : Visibility.Collapsed;
         content.MaxWidth = editing ? 780 : double.PositiveInfinity;
         behaviorSummary = null;
+        updateRuleRows = null;
         switch (page) { case Page.Rules: if (editing) BuildEditor(); else BuildRules(); break; case Page.Groups: BuildGroups(); break;
             case Page.Toolbox: BuildToolbox(); break; case Page.Usage: BuildUsage(); break; case Page.Activity: BuildActivity(); break; default: BuildSettings(); break; }
         contentHost.Content = content;
@@ -444,6 +446,7 @@ public sealed partial class WorkbenchWindow : Window
         SetBusy(true);
         try
         {
+            if (page == Page.Activity) { await ReadActivityCoreAsync(ActivityMove.Refresh); return; }
             var response = await WorkbenchClient.RequestAsync(new(1, "read", Guid.NewGuid().ToString("N")));
             if (response.Type != "snapshot" || response.Snapshot is null) throw new InvalidDataException(response.Error);
             StopRunStatesWatch();
@@ -453,7 +456,6 @@ public sealed partial class WorkbenchWindow : Window
             if (page == Page.Toolbox) { await ReadSteamToolAsync(false); await ReadTrayToolAsync(); await ReadBrightnessWheelAsync(); }
             if (page == Page.Usage) await ReadUsageAsync();
             Render();
-            if (page == Page.Activity) await ReadActivityCoreAsync(null, reset: true);
             if (page == Page.Settings)
             {
                 await ReadGameModeAsync();

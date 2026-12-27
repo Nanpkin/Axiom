@@ -4,12 +4,13 @@ using Axiom.Providers.Windows;
 
 namespace Axiom.SessionAgent;
 
-internal sealed class KeyboardCapabilityProvider(ShortcutAgent shortcuts) : ISessionCapabilityProvider
+internal sealed class KeyboardCapabilityProvider(Func<ShortcutAgent> getShortcuts) : ISessionCapabilityProvider
 {
     public IReadOnlyCollection<string> Capabilities => [HotkeyCapabilities.Pressed, HotkeyCapabilities.Send];
     public async Task ObserveAsync(ProviderResource[] resources, Action<ProviderUpdate> publish, CancellationToken token)
     {
         if (resources.Any(r => r.CapabilityId != HotkeyCapabilities.Pressed)) throw new ArgumentException("键盘检测资源无效。");
+        var shortcuts = getShortcuts();
         var bindings = resources.Select(r => new RuleHotkey(shortcuts.Hotkeys, r, publish)).ToArray();
         var scoped = bindings.Where(b => b.StreamOnly).ToArray();
         try
@@ -42,6 +43,7 @@ internal sealed class KeyboardCapabilityProvider(ShortcutAgent shortcuts) : ISes
     {
         if (config.CapabilityId != HotkeyCapabilities.Send) throw new ArgumentException("此检测能力不能作为动作执行。");
         var chords = HotkeyCapabilities.Validate(config);
+        var shortcuts = getShortcuts();
         return await shortcuts.OnMessageThreadAsync(() =>
         {
             token.ThrowIfCancellationRequested();

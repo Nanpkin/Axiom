@@ -10,6 +10,7 @@ internal sealed class TaskEditorState
 {
     public string Id { get; private set; } = Guid.NewGuid().ToString("D");
     public long Version { get; private set; }
+    public long Session { get; private set; }
     public string Title { get; set; } = "";
     public bool Paused { get; set; }
     public WeeklyTimeWindow? TimeWindow { get; set; }
@@ -23,6 +24,44 @@ internal sealed class TaskEditorState
     public AutomationTask? UnconfirmedSave { get; private set; }
     public bool RequiresCopy => original is not null && Action is not null &&
         (original.Action.CapabilityId == "display.hdr") != (Action.CapabilityId == "display.hdr");
+
+    public string? CopyCollectionId { get; private set; }
+
+    public static bool IsToolTask(AutomationTask task) =>
+        task.Id.ToLowerInvariant() is HostsCapabilities.TaskId or MinecraftTool.TaskId or BrightnessWheelTool.TaskId or TrayTool.TaskId ||
+        task.Action.CapabilityId is HostsCapabilities.Update or MinecraftTool.Apply or BrightnessWheelTool.Command ||
+        task.Detection.CapabilityId is MinecraftTool.Launch or BrightnessWheelTool.Trigger or TrayTool.Trigger;
+
+    public void LoadPausedCopy(AutomationTask source, AutomationSnapshot snapshot, RuleCollections collections)
+    {
+        source = snapshot.Tasks.FirstOrDefault(t => t.Id == source.Id && t.Version == source.Version && t.Version > 0) ??
+            throw new ArgumentException("原规则已变化，请刷新后重试。");
+        // The merged list omits some toolbox tasks. Only reject a visibly full backend here.
+        var hdr = source.Action.CapabilityId == "display.hdr";
+        var visible = snapshot.Tasks.Count(t => (t.Action.CapabilityId == "display.hdr") == hdr);
+        if (visible >= (hdr ? GameHdrProtocol.MaximumRules : AutomationTaskLimits.MaximumTasks))
+            throw new ArgumentException(WorkbenchPresentation.TaskLimitMessage(hdr));
+        var leaves = TaskDetectionExpressions.ValidateTask(source);
+        source.TimeWindow?.Validate();
+        if (IsToolTask(source) || leaves.Any(d => d.CapabilityId is MinecraftTool.Launch or BrightnessWheelTool.Trigger or TrayTool.Trigger))
+            throw new ArgumentException("专用工具任务无法复制为普通规则。");
+        var candidate = new TaskEditorState();
+        candidate.Load(source);
+        var action = snapshot.Capabilities.FirstOrDefault(c => c.Kind == TaskCapabilityKind.Action &&
+            c.Id == source.Action.CapabilityId && c.SchemaVersion == source.Action.SchemaVersion);
+        if (action is null || source.TimeWindow is not null && !action.SupportsTimeWindow ||
+            !candidate.CanSave(snapshot) || !candidate.SupportsAction(action, snapshot.Combinations) ||
+            leaves.Any(d => !snapshot.Capabilities.Any(c => c.Kind == TaskCapabilityKind.Detection &&
+                c.Id == d.CapabilityId && c.SchemaVersion == d.SchemaVersion)))
+            throw new ArgumentException("当前后台不支持完整复制这条规则，请检查条件、动作和时段。");
+
+        const string suffix = "（副本）";
+        var end = Math.Min(source.Title.Length, 120 - suffix.Length);
+        if (end > 0 && char.IsHighSurrogate(source.Title[end - 1])) end--;
+        LoadDraft(source with { Id = Guid.NewGuid().ToString("D"), Version = 0,
+            Title = source.Title[..end].TrimEnd() + suffix, Paused = true });
+        CopyCollectionId = collections.CollectionOf(source.Id);
+    }
 
     public AutomationTask PreparePausedCopy()
     {
@@ -46,22 +85,66 @@ internal sealed class TaskEditorState
             UnconfirmedSave = null;
             return SaveCheck.NotFound;
         }
+        if (stored is null || !ExpectedRevision(sent, stored) || !SameContent(sent, stored))
+            return SaveCheck.Conflict;
+        AdoptRevision(stored);
+        return SaveCheck.Confirmed;
+    }
+
+    // A direct save returns the committed task and a subsequent snapshot. Never
+    // rebase the draft on another writer's later edit, even if the ID matches.
+    public bool AcceptReceipt(AutomationTask sent, AutomationTask? committed, AutomationTask current)
+    {
+        if (sent.Id != Id || sent.Version != Version || committed is null || !ExpectedRevision(sent, committed) ||
+            current.Id != committed.Id || current.Version != committed.Version ||
+            !MatchesCommit(sent, committed) || !SameContent(current, committed))
+            throw new InvalidDataException("保存回执与当前版本不一致。");
+        // Do not rebuild here: the user may be halfway through changing a condition.
+        var changed = DiffersFrom(sent, Title.Trim());
+        AdoptRevision(current);
+        return changed;
+    }
+
+    private void AdoptRevision(AutomationTask stored)
+    {
+        UnconfirmedSave = null;
+        original = stored;
+        Version = stored.Version;
+    }
+
+    private static bool ExpectedRevision(AutomationTask sent, AutomationTask stored)
+    {
         // Fixed tool IDs survive deletion, so recreation can advance a prior revision.
         var recreatedTool = sent.Version == 0 && sent is
             { Id: HostsCapabilities.TaskId, Action.CapabilityId: HostsCapabilities.Update } or
             { Id: MinecraftTool.TaskId, Action.CapabilityId: MinecraftTool.Apply };
-        if (stored is null || stored.Id != sent.Id || stored.Version <= 0 ||
-            (!recreatedTool && stored.Version != sent.Version + 1) || stored.SchemaVersion != sent.SchemaVersion ||
-            stored.Title != sent.Title || stored.Paused != sent.Paused || stored.TimeWindow != sent.TimeWindow ||
-            stored.RunConditions != sent.RunConditions || !Same(stored.Detection, sent.Detection) ||
-            !Same(stored.Action, sent.Action) || !SameTree(stored.DetectionExpression, sent.DetectionExpression))
-            return SaveCheck.Conflict;
-        // Adopt only the confirmed revision. Keep edits made after the request was sent.
-        UnconfirmedSave = null;
-        original = stored;
-        Version = stored.Version;
-        return SaveCheck.Confirmed;
+        return stored.Id == sent.Id && stored.Version > 0 && (recreatedTool || stored.Version == sent.Version + 1);
     }
+
+    private static bool MatchesCommit(AutomationTask sent, AutomationTask committed)
+    {
+        // The HDR backend resolves the named display and normalizes process names.
+        // All other fields, including the target HDR state, must still match.
+        if (sent.Action.CapabilityId == "display.hdr" && sent.Detection.CapabilityId == "process.running" &&
+            sent.Detection.Parameters.TryGetValue("processNames", out var names) &&
+            sent.Action.Parameters.ContainsKey("display") && committed.Action.Parameters.TryGetValue("display", out var display) &&
+            !string.IsNullOrWhiteSpace(display))
+        {
+            var normalized = string.Join("\n", ProcessGroups.SplitNames(names)).ToLowerInvariant();
+            sent = sent with
+            {
+                Detection = sent.Detection with { Parameters = sent.Detection.Parameters.SetItem("processNames", normalized) },
+                Action = sent.Action with { Parameters = sent.Action.Parameters.SetItem("display", display) }
+            };
+        }
+        return SameContent(sent, committed);
+    }
+
+    private static bool SameContent(AutomationTask a, AutomationTask b) =>
+        a.SchemaVersion == b.SchemaVersion && a.Title == b.Title && a.Paused == b.Paused && a.TimeWindow == b.TimeWindow &&
+        a.RunConditions == b.RunConditions && Same(a.Detection, b.Detection) && Same(a.Action, b.Action) &&
+        SameTree(a.DetectionExpression, b.DetectionExpression);
+
     public bool Complete
     {
         get
@@ -73,8 +156,10 @@ internal sealed class TaskEditorState
         }
     }
     public bool Dirty => original is null ? Title.Length > 0 || Detection is not null || DetectionExpression is not null || Action is not null || Paused || TimeWindow is not null || RunConditions is not null :
-        Title != original.Title || Paused != original.Paused || TimeWindow != original.TimeWindow || RunConditions != original.RunConditions || !Same(Detection, original.Detection) ||
-        !Same(Action, original.Action) || !SameTree(DetectionExpression, original.DetectionExpression);
+        DiffersFrom(original, Title);
+    private bool DiffersFrom(AutomationTask saved, string title) =>
+        title != saved.Title || Paused != saved.Paused || TimeWindow != saved.TimeWindow || RunConditions != saved.RunConditions ||
+        !Same(Detection, saved.Detection) || !Same(Action, saved.Action) || !SameTree(DetectionExpression, saved.DetectionExpression);
     private static bool Same(TaskInvocation? a, TaskInvocation? b) => a is null ? b is null : b is not null && TaskDetectionExpressions.SameInvocation(a, b);
     private static bool SameTree(TaskDetectionExpression? a, TaskDetectionExpression? b) => a is null ? b is null : b is not null &&
         a.Kind == b.Kind && Same(a.Invocation, b.Invocation) && Children(a).Length == Children(b).Length && Children(a).Zip(Children(b)).All(pair => SameTree(pair.First, pair.Second));
@@ -85,7 +170,9 @@ internal sealed class TaskEditorState
             .ToImmutableDictionary(x => x.Id, x => x.DefaultValue ?? "false"));
     public void Load(AutomationTask? task)
     {
+        Session++;
         UnconfirmedSave = null;
+        CopyCollectionId = null;
         original = task; Id = task?.Id ?? Guid.NewGuid().ToString("D"); Version = task?.Version ?? 0;
         TimeWindow = task?.TimeWindow;
         RunConditions = task?.RunConditions;
@@ -297,6 +384,8 @@ internal sealed class TaskEditorState
         if (!Complete) throw new InvalidOperationException("请选择检测和动作，全部/任一组至少需两项，取反组恰好需一项。");
         var anchor = DetectionExpression is null ? Detection! : TaskDetectionExpressions.Validate(DetectionExpression)[0];
         RunConditions?.Validate();
+        if (Action!.CapabilityId == OutputVolumeCapabilities.Set)
+            OutputVolumeCapabilities.Validate(Action, allowUnbound: Paused || RequiresCopy);
         return new(Id, Version, Title.Trim(), Paused, anchor, Action!, SchemaVersion: RunConditions is not null ? 4 : Composite ? 3 : TimeWindow is null ? 1 : 2,
             TimeWindow: TimeWindow, DetectionExpression: DetectionExpression, RunConditions: RunConditions);
     }

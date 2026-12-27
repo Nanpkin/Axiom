@@ -11,6 +11,9 @@ public sealed record ProgramControlResult(bool Success, string Reason)
 {
     public bool Skipped { get; init; }
     public bool TrayHiddenConfirmed { get; init; }
+    // A hide was accepted but the shell supplied no conclusive readback.
+    // This is neither a confirmed hide nor permission to replay the batch.
+    public bool TrayHideUnconfirmed { get; internal init; }
 }
 
 [SupportedOSPlatform("windows")]
@@ -67,8 +70,9 @@ public static class WindowsProgramControl
     internal static List<Process> MatchingImage(string processName, Func<string, bool> matchesPath)
     {
         var result = new List<Process>();
-        var currentSession = Process.GetCurrentProcess().SessionId;
-        var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException();
+        using var current = Process.GetCurrentProcess();
+        using var identity = WindowsIdentity.GetCurrent();
+        var sid = identity.User?.Value ?? throw new UnauthorizedAccessException();
         try
         {
             foreach (var process in Process.GetProcessesByName(processName))
@@ -76,16 +80,7 @@ public static class WindowsProgramControl
                 var retained = false;
                 try
                 {
-                    if (process.SessionId != currentSession || process.HasExited) continue;
-                    // Pin the handle before checking identity; later operations use this process instance.
-                    var handle = process.SafeHandle;
-                    var buffer = new System.Text.StringBuilder(32768); uint length = (uint)buffer.Capacity;
-                    if (!QueryFullProcessImageName(handle, 0, buffer, ref length)) throw new Win32Exception(Marshal.GetLastWin32Error());
-                    if (!matchesPath(Path.GetFullPath(buffer.ToString()))) continue;
-                    if (!OpenProcessToken(handle, 8, out var ownerToken)) throw new Win32Exception(Marshal.GetLastWin32Error());
-                    using (ownerToken)
-                    using (var owner = new WindowsIdentity(ownerToken.DangerousGetHandle()))
-                        if (owner.User?.Value != sid) continue;
+                    if (VerifiedImage(process, current.SessionId, sid, matchesPath) is null) continue;
                     result.Add(process); retained = true;
                 }
                 catch (InvalidOperationException) { /* exited before inspection */ }
@@ -94,6 +89,55 @@ public static class WindowsProgramControl
             return result;
         }
         catch { foreach (var process in result) process.Dispose(); throw; }
+    }
+
+    private static string? VerifiedImage(Process process, int session, string sid, Func<string, bool> matchesPath)
+    {
+        if (process.SessionId != session || process.HasExited) return null;
+        // Pin the handle before checking identity; later operations use this process instance.
+        var handle = process.SafeHandle;
+        var buffer = new System.Text.StringBuilder(32768); uint length = (uint)buffer.Capacity;
+        if (!QueryFullProcessImageName(handle, 0, buffer, ref length)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var image = Path.GetFullPath(buffer.ToString());
+        if (!matchesPath(image)) return null;
+        if (!OpenProcessToken(handle, 8, out var ownerToken)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        using (ownerToken)
+        using (var owner = new WindowsIdentity(ownerToken.DangerousGetHandle()))
+            return owner.User?.Value == sid ? image : null;
+    }
+
+    // One candidate snapshot for this observation only. The caller owns the matched processes.
+    internal static void CollectTrayProcesses(Dictionary<string, List<Process>> targets, CancellationToken token,
+        Func<Process[]>? snapshot = null)
+    {
+        token.ThrowIfCancellationRequested();
+        var names = targets.Keys.Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        using var current = Process.GetCurrentProcess();
+        using var identity = WindowsIdentity.GetCurrent();
+        var sid = identity.User?.Value ?? throw new UnauthorizedAccessException();
+        var processes = snapshot is not null ? snapshot() : targets.Count == 1
+            ? Process.GetProcessesByName(names.Single()) : Process.GetProcesses();
+        var index = 0;
+        try
+        {
+            while (index < processes.Length)
+            {
+                var process = processes[index++];
+                var retained = false;
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!names.Contains(process.ProcessName)) continue;
+                    var path = VerifiedImage(process, current.SessionId, sid, targets.ContainsKey);
+                    if (path is null) continue;
+                    targets[path].Add(process);
+                    retained = true;
+                }
+                catch (InvalidOperationException) { /* exited before inspection */ }
+                finally { if (!retained) process.Dispose(); }
+            }
+        }
+        finally { while (index < processes.Length) processes[index++].Dispose(); }
     }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

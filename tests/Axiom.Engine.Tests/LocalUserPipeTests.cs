@@ -9,6 +9,30 @@ namespace Axiom.Engine.Tests;
 public sealed class LocalUserPipeTests
 {
     [Fact(Timeout = 5000)]
+    public async Task ReadClientSidRequiresAConnectedCallerAndReleasesEachImpersonation()
+    {
+        var name = "axiom-client-sid-test-" + Guid.NewGuid().ToString("N");
+        using var identity = WindowsIdentity.GetCurrent();
+        var expected = identity.User!.Value;
+        Assert.Equal(expected, LocalUserPipe.ReadCurrentSid());
+        using var server = LocalPipeFactory.Create(name, expected);
+        Assert.Throws<InvalidOperationException>(() => server.ReadClientSid());
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var accepting = server.WaitForConnectionAsync(deadline.Token);
+        using var client = LocalUserPipe.Create(name);
+        await client.ConnectForUserAsync(2000, deadline.Token);
+        await accepting;
+        await client.WriteAsync(new byte[] { 1 }, deadline.Token);
+        await server.ReadExactlyAsync(new byte[1], deadline.Token);
+        for (var i = 0; i < 128; i++)
+        {
+            Assert.Equal(expected, server.ReadClientSid());
+            using var impersonated = WindowsIdentity.GetCurrent(ifImpersonating: true);
+            Assert.Null(impersonated);
+        }
+    }
+
+    [Fact(Timeout = 5000)]
     public async Task ExplicitUserOwnershipWorksForElevatedAndNormalClients()
     {
         var name = "axiom-user-owner-test-" + Guid.NewGuid().ToString("N");
@@ -76,52 +100,78 @@ public sealed class LocalUserPipeTests
             Assert.False(legacy.IsConnected);
         }
     }
-    [Fact(Timeout = 15000)]
-    public async Task FullAutomationCapacityKeepsAListenerAndAcceptsAgainAfterAClientCloses()
+    [Theory(Timeout = 15000)]
+    [InlineData("status")]
+    [InlineData("drafts")]
+    [InlineData("hdr")]
+    [InlineData("automation")]
+    public async Task FullHostCapacityKeepsAListenerAndAcceptsAgainAfterAClientCloses(string endpoint)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var owner = identity.User!.Value;
-        var name = AutomationProtocol.PipeName("capacity-test-" + Guid.NewGuid().ToString("N"));
-        const int maximumClients = 8;
-        var servers = new List<System.IO.Pipes.NamedPipeServerStream>();
+        var testUser = "capacity-test-" + Guid.NewGuid().ToString("N");
+        var name = endpoint switch
+        {
+            "status" => ServiceStatusProtocol.PipeName(testUser),
+            "drafts" => RuleDraftProtocol.PipeName(testUser),
+            "hdr" => GameHdrProtocol.HostPipe(testUser),
+            _ => AutomationProtocol.PipeName(testUser)
+        };
         var clients = new List<System.IO.Pipes.NamedPipeClientStream>();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var first = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int count = 0;
+        var listening = LocalPipeFactory.ListenAsync(name, owner, stop.Token, pipe =>
+        {
+            var client = HandleAsync(pipe);
+            first.TrySetResult(client);
+            return client;
+        });
+        async Task HandleAsync(System.IO.Pipes.NamedPipeServerStream pipe)
+        {
+            using (pipe)
+            {
+                Interlocked.Increment(ref count);
+                try
+                {
+                    await pipe.WriteAsync(new byte[] { 37 }, stop.Token);
+                    Assert.Equal(0, await pipe.ReadAsync(new byte[1], stop.Token));
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+                finally { Interlocked.Decrement(ref count); }
+            }
+        }
+        async Task ConnectAsync()
+        {
+            var client = LocalUserPipe.Create(name); clients.Add(client);
+            await client.ConnectForUserAsync(2000, deadline.Token);
+            var marker = new byte[1];
+            await client.ReadExactlyAsync(marker, deadline.Token);
+            Assert.Equal(37, marker[0]);
+        }
         try
         {
-            for (var i = 0; i < maximumClients; i++)
-            {
-                var server = LocalPipeFactory.Create(name, owner, LocalPipeFactory.AutomationMaximumInstances); servers.Add(server);
-                var accepted = server.WaitForConnectionAsync(deadline.Token);
-                var client = LocalUserPipe.Create(name); clients.Add(client);
-                await client.ConnectForUserAsync(2000, deadline.Token);
-                await accepted;
-            }
-            // Even with eight live clients the accept loop needs one native instance
-            // to accept and close an excess connection without losing the listener.
-            using (var overflow = LocalPipeFactory.Create(name, owner, LocalPipeFactory.AutomationMaximumInstances))
+            for (var i = 0; i < 8; i++) await ConnectAsync();
             using (var extra = LocalUserPipe.Create(name))
             {
-                var accepted = overflow.WaitForConnectionAsync(deadline.Token);
                 await extra.ConnectForUserAsync(2000, deadline.Token);
-                await accepted;
-                overflow.Dispose();
                 Assert.Equal(0, await extra.ReadAsync(new byte[1], deadline.Token));
             }
-            clients[0].Dispose(); servers[0].Dispose();
-            using var replacement = LocalPipeFactory.Create(name, owner, LocalPipeFactory.AutomationMaximumInstances);
-            var ready = replacement.WaitForConnectionAsync(deadline.Token);
-            using var next = LocalUserPipe.Create(name);
-            await next.ConnectForUserAsync(2000, deadline.Token);
-            await ready;
-            await replacement.WriteAsync(new byte[] { 37 }, deadline.Token);
-            var marker = new byte[1];
-            await next.ReadExactlyAsync(marker, deadline.Token);
-            Assert.Equal(37, marker[0]);
+            Assert.Equal(8, Volatile.Read(ref count));
+            clients[0].Dispose();
+            await first.Task.Unwrap().WaitAsync(deadline.Token);
+            await ConnectAsync();
+            Assert.Equal(8, Volatile.Read(ref count));
+            stop.Cancel();
+            await listening.WaitAsync(deadline.Token);
+            Assert.Equal(0, Volatile.Read(ref count));
         }
         finally
         {
+            stop.Cancel();
             foreach (var client in clients) client.Dispose();
-            foreach (var server in servers) server.Dispose();
+            await listening.WaitAsync(deadline.Token);
         }
     }
 }

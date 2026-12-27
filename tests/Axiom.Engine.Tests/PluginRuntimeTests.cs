@@ -8,8 +8,127 @@ using Axiom.ServiceHost;
 namespace Axiom.Engine.Tests;
 
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-public sealed class PluginRuntimeTests
+public sealed partial class PluginRuntimeTests
 {
+    [Fact(Timeout = 10000)]
+    public async Task InitialObservationDistinguishesTimeoutFromCancellationAndRequiresSnapshot()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var token = stop.Token;
+        var id = Guid.NewGuid().ToString("N");
+        using var server = LocalPipeFactory.Create(id, System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value);
+        using var client = new NamedPipeClientStream(".", id, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await Task.WhenAll(server.WaitForConnectionAsync(token), client.ConnectAsync(token));
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            PluginTaskRuntime.ReadInitialObservationAsync(client, TimeSpan.FromMilliseconds(50), token));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var pending = PluginTaskRuntime.ReadInitialObservationAsync(client, TimeSpan.FromSeconds(5), cancel.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        await ProviderProtocol.WriteAsync(server, new(1, "update", id, Samples: []), token);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PluginTaskRuntime.ReadInitialObservationAsync(client, TimeSpan.FromSeconds(5), token));
+        await ProviderProtocol.WriteAsync(server, new(1, "snapshot", id, Samples: []), token);
+        Assert.Equal("snapshot", (await PluginTaskRuntime.ReadInitialObservationAsync(client, TimeSpan.FromSeconds(5), token)).Type);
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task ScopedHotkeyWaitsForStreamOnlyWhileDisconnected()
+    {
+        var sid = "test-" + Guid.NewGuid().ToString("N");
+        var directory = Directory.CreateTempSubdirectory("axiom-hotkey-state-");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var token = timeout.Token;
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            using var pipe = LocalPipeFactory.Create(ProviderProtocol.PipeName(sid), identity.User!.Value);
+            using var fixture = new AutomationFixture();
+            using var store = new SqliteAutomationTaskStore(Path.Combine(directory.FullName, "tasks.db"));
+            var action = new TaskInvocation("program.start", 1, ProgramCapabilities.Describe(true).Fields.Where(f => f.DefaultValue is not null)
+                .ToImmutableDictionary(f => f.Id, f => f.DefaultValue!).Add("executable", @"C:\Apps\target.exe"));
+            var detection = new TaskInvocation(HotkeyCapabilities.Pressed, 1, ImmutableDictionary<string, string>.Empty
+                .Add("chords", "Ctrl+Alt+K").Add(HotkeyCapabilities.StreamOnly, "true"));
+            var saved = await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "synthetic", false, detection, action), token);
+            await using var runtime = new PluginTaskRuntime([new ProgramPlugin(), new KeyboardPlugin()], store, sid, fixture.Engine);
+            await runtime.InitializeAsync();
+            await pipe.WaitForConnectionAsync(token);
+            var request = await ProviderProtocol.ReadAsync(pipe, token);
+            var key = Assert.Single(request.Resources!);
+            Assert.StartsWith(HotkeyCapabilities.StreamPrefix, key.ResourceId);
+            Assert.False((await runtime.ReadAsync(token)).DetectionAvailable);
+            long sequence = 0;
+            async Task CheckAsync(StateQuality quality, string? reason, string expected, string diagnostic)
+            {
+                await ProviderProtocol.WriteAsync(pipe, new(1, "snapshot", request.RequestId, Sequence: sequence++,
+                    Samples: [new(key, quality, "axiom.event-count", 1, Number: quality == StateQuality.Known ? 0m : null, Reason: reason)]), token);
+                string? observed = null;
+                for (var i = 0; i < 100; i++)
+                {
+                    var snapshot = await runtime.ReadAsync(token);
+                    observed = snapshot.DetectionAvailable
+                        ? snapshot.Observations.SingleOrDefault(o => o.Name == key.ResourceId)?.Value : null;
+                    if (observed == expected) break;
+                    await Task.Delay(10, token);
+                }
+                Assert.Equal(expected, observed);
+                Assert.Equal(diagnostic, (await runtime.ReadRuleStatusAsync(saved.Id, token))!.Detection);
+            }
+            await CheckAsync(StateQuality.Known, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream);
+            await CheckAsync(StateQuality.Known, null, "等待快捷键", "等待事件");
+            await CheckAsync(StateQuality.Unknown, "连接状态未知", "连接状态未知", "条件未知");
+            await CheckAsync(StateQuality.Known, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream, HotkeyCapabilities.WaitingForStream);
+            await runtime.EnsureSafeToStopAsync(token);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Theory(Timeout = 10000)]
+    [InlineData("snapshot")]
+    [InlineData("update")]
+    public async Task RejectedFrameDoesNotPublishPartialDetectionWarnings(string type)
+    {
+        var sid = "test-" + Guid.NewGuid().ToString("N");
+        var directory = Directory.CreateTempSubdirectory("axiom-rejected-frame-");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var token = timeout.Token;
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            using var pipe = LocalPipeFactory.Create(ProviderProtocol.PipeName(sid), identity.User!.Value);
+            using var fixture = new AutomationFixture();
+            using var store = new SqliteAutomationTaskStore(Path.Combine(directory.FullName, "tasks.db"));
+            using var history = new SqliteActivityStore(Path.Combine(directory.FullName, "activity.db"));
+            await using var journal = new ActivityJournal(history);
+            fixture.Engine.ConfigureActivityHistory(journal, sid);
+            await store.SaveGameModeSettingsAsync(new(AutomaticEnabled: true, ProcessNames: ["first.exe", "second.exe"]), token);
+            await using var runtime = new PluginTaskRuntime([new ProgramPlugin(), new GameModePlugin(["program.start"])], store, sid, fixture.Engine);
+            await runtime.InitializeAsync();
+            await pipe.WaitForConnectionAsync(token);
+            var request = await ProviderProtocol.ReadAsync(pipe, token);
+            var keys = request.Resources!;
+            Assert.Equal(2, keys.Length);
+            await using var states = runtime.WatchRunStatesAsync(token, includeDetectionChanges: true).GetAsyncEnumerator(token);
+            Assert.True(await states.MoveNextAsync());
+            await ProviderProtocol.WriteAsync(pipe, new(1, "snapshot", request.RequestId, Samples: [.. keys.Select(key =>
+                new ProviderSample(key, StateQuality.Known, "axiom.bool", 1, Boolean: false))]), token);
+            Assert.True(await states.MoveNextAsync());
+            Assert.True((await runtime.ReadAsync(token)).DetectionAvailable);
+
+            // A bad second value invalidates the entire snapshot. An update can carry only one sample.
+            await ProviderProtocol.WriteAsync(pipe, new(1, type, request.RequestId, Sequence: 1, Samples: [
+                new(keys[0], StateQuality.Unknown, "axiom.bool", 1, Reason: "rejected frame"),
+                new(keys[1], StateQuality.Known, "axiom.bool", 1, Boolean: type == "update" ? false : null)]), token);
+            Assert.True(await states.MoveNextAsync());
+            Assert.False((await runtime.ReadAsync(token)).DetectionAvailable);
+            await runtime.EnsureSafeToStopAsync(token);
+            var activity = await fixture.Engine.ReadActivityAsync(sid, null, 64, token);
+            Assert.Contains(activity.Records, row => row.Event.Title == "自动化检测中断");
+            Assert.DoesNotContain(activity.Records, row => row.Event.Title == "检测暂不可用");
+        }
+        finally { directory.Delete(true); }
+    }
+
     [Fact(Timeout = 15000)]
     public async Task DetectionReadinessPushesRecoveryAfterCreatePauseAndProviderDisconnect()
     {
@@ -169,6 +288,77 @@ public sealed class PluginRuntimeTests
         }
         finally { Directory.Delete(directory, true); }
     }
+    [Fact(Timeout = 15000)]
+    public async Task RecoveredProcessSnapshotReacquiresDesiredStateWithoutReplayingProgramAndReleasesWhenUnknown()
+    {
+        var sid = "test-" + Guid.NewGuid().ToString("N");
+        var directory = Directory.CreateTempSubdirectory("axiom-process-recovery-");
+        try
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var token = stop.Token;
+            var userSid = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+            NamedPipeServerStream Open() => LocalPipeFactory.Create(ProviderProtocol.PipeName(sid), userSid);
+            using var observation = Open();
+            var accepted = observation.WaitForConnectionAsync(token);
+            using var fixture = new AutomationFixture();
+            using var store = new SqliteAutomationTaskStore(Path.Combine(directory.FullName, "tasks.db"));
+            using var history = new SqliteActivityStore(Path.Combine(directory.FullName, "activity.db"));
+            await using var journal = new ActivityJournal(history);
+            fixture.Engine.ConfigureActivityHistory(journal, sid);
+            await store.SaveGameModeSettingsAsync(new(AutomaticEnabled: true, ProcessNames: ["trigger.exe", "other.exe"]), token);
+            var detection = new TaskInvocation("process.running", 2, ImmutableDictionary<string, string>.Empty.Add("processNames", "trigger.exe"));
+            var action = new TaskInvocation("program.start", 1, ProgramCapabilities.Describe(true).Fields.Where(f => f.DefaultValue is not null)
+                .ToImmutableDictionary(f => f.Id, f => f.DefaultValue!).Add("executable", @"C:\Apps\target.exe"));
+            await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "command", false, detection, action), token);
+            await store.SaveAsync(new(Guid.NewGuid().ToString("D"), 0, "hold", false, detection,
+                new(KeepAwakeCapabilities.Hold, 1, ImmutableDictionary<string, string>.Empty.Add("target", "system"))), token);
+            await using var runtime = new PluginTaskRuntime([new ProgramPlugin(), new KeepAwakePlugin(), new GameModePlugin(["program.start"])],
+                store, sid, fixture.Engine);
+            await runtime.InitializeAsync();
+            await accepted.WaitAsync(token);
+            var request = await ProviderProtocol.ReadAsync(observation, token);
+            var process = request.Resources!.Single(r => r.ResourceId == "trigger.exe");
+            var other = request.Resources!.Single(r => r.ResourceId == "other.exe");
+            var power = request.Resources!.Single(r => r.CapabilityId == KeepAwakeCapabilities.Hold);
+            long sequence = 0;
+            async Task Baseline(bool? running)
+            {
+                await ProviderProtocol.WriteAsync(observation, new(1, "snapshot", request.RequestId, Sequence: sequence++, Samples: [
+                    new(process, running.HasValue ? StateQuality.Known : StateQuality.Unknown, "axiom.bool", 1,
+                        Boolean: running, Reason: running.HasValue ? null : "检测中断，正在重试。"),
+                    new(other, running.HasValue ? StateQuality.Known : StateQuality.Unknown, "axiom.bool", 1,
+                        Boolean: running, Reason: running.HasValue ? null : "检测中断，正在重试。"),
+                    new(power, StateQuality.Known, "axiom.bool", 1, Boolean: false)]), token);
+                while (runtime.ReadGameMode().Active != running || !(await runtime.ReadAsync(token)).DetectionAvailable)
+                    await Task.Delay(10, token);
+            }
+            await Baseline(false);
+            await Baseline(null);
+            await Baseline(null); // a duplicate baseline during the same outage must not spam history
+            Assert.Equal(2, (await runtime.ReadAsync(token)).Observations.Count(o => o.Value == "检测中断，正在重试。"));
+            using var lease = Open();
+            var acquired = lease.WaitForConnectionAsync(token);
+            await Baseline(true);
+            await acquired.WaitAsync(token);
+            var hold = await ProviderProtocol.ReadAsync(lease, token);
+            Assert.Equal("lease", hold.Type);
+            Assert.Equal(KeepAwakeCapabilities.Hold, hold.Invocation!.CapabilityId);
+            using var command = Open();
+            var invoked = command.WaitForConnectionAsync(token);
+            await ProviderProtocol.WriteAsync(lease, new(1, "result", hold.RequestId, Status: OutcomeStatus.Succeeded, Reason: "synthetic lease"), token);
+            await Baseline(null);
+            Assert.Equal(0, await lease.ReadAsync(new byte[1], token));
+            await runtime.EnsureSafeToStopAsync(token);
+            Assert.False(invoked.IsCompleted);
+            var activity = await fixture.Engine.ReadActivityAsync(sid, null, 64, token);
+            var outages = activity.Records.Where(r => r.Event.Title == "检测暂不可用").ToArray();
+            Assert.Equal(2, outages.Length);
+            Assert.All(outages, r => Assert.Equal("进程检测：检测中断，正在重试。", r.Event.Detail));
+        }
+        finally { directory.Delete(true); }
+    }
+
     [Fact(Timeout = 10000)]
     public async Task SharedRuntimeSubscribesOnlyObservationsExecutesCommandAndCanStopAfterLastWatchReleased()
     {

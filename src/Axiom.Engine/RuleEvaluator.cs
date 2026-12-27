@@ -8,12 +8,21 @@ public sealed record ConditionEvaluation(TruthValue Value, ImmutableDictionary<R
 public static class RuleEvaluator
 {
     public static ConditionEvaluation Evaluate(RuleCondition condition, IReadOnlyDictionary<ResourceKey, ObservedState> states,
-        ImmutableDictionary<RuleCondition, TruthValue>? history = null)
+        ImmutableDictionary<RuleCondition, TruthValue>? history = null) => Evaluate(condition, states, history, null);
+
+    internal static ConditionEvaluation Evaluate(RuleCondition condition, IReadOnlyDictionary<ResourceKey, ObservedState> states,
+        ImmutableDictionary<RuleCondition, TruthValue>? history, Dictionary<RuleCondition, TruthValue>? results)
     {
         ArgumentNullException.ThrowIfNull(condition);
         ArgumentNullException.ThrowIfNull(states);
         var next = (history ?? ImmutableDictionary<RuleCondition, TruthValue>.Empty).ToBuilder();
         TruthValue Visit(RuleCondition node)
+        {
+            var value = Compute(node);
+            if (results is not null) results[node] = value;
+            return value;
+        }
+        TruthValue Compute(RuleCondition node)
         {
             if (node.Key is { } key)
             {

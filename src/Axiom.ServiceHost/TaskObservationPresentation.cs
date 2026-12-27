@@ -14,6 +14,7 @@ internal static class TaskObservationPresentation
         {
             GameModeCapabilities.State => "游戏模式",
             HdrStateCapabilities.State => "主屏HDR状态",
+            ExternalDisplayCapabilities.Active => "外接显示器状态",
             ScreenContentCapabilities.Bright => "主屏画面分析",
             SunshineCapabilities.State => SunshineCapabilities.Label(resource),
             KeepAwakeCapabilities.Hold => resource == "display" ? "系统及屏幕保持唤醒" : "系统保持唤醒",
@@ -46,6 +47,7 @@ internal static class TaskObservationPresentation
             _ when observation.Value?.Number is not null => "等待下一次事件",
             AxiomStartupPlugin.CapabilityId => on ? "已触发启动条件" : "等待下次启动",
             GameModeCapabilities.State or HdrStateCapabilities.State => on ? "已开启" : "已关闭",
+            ExternalDisplayCapabilities.Active => on ? "有外接屏参与显示" : "仅内置屏",
             KeepAwakeCapabilities.Hold => on ? "Axiom 正持有唤醒请求" : "未持有唤醒请求",
             SunshineCapabilities.State => on ? "条件成立" : "条件不成立",
             BluetoothDeviceCapabilities.Connected => on ? "已连接" : "未连接",

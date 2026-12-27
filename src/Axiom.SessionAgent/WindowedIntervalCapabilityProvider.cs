@@ -14,7 +14,7 @@ internal sealed class WindowedIntervalCapabilityProvider : ISessionCapabilityPro
         WindowsSessionEvents? clock = null; var snapshotPublished = false;
         try
         {
-            clock = new WindowsSessionEvents(clockOnly: true);
+            clock = new WindowsSessionEvents(clockOnly: true, token: token);
             publish(new(true, [.. resources.Select(r => new ProviderSample(r, StateQuality.Known, "axiom.event-count", 1, Number: 0))])); snapshotPublished = true;
             await WindowedIntervalEventSource.RunAsync([.. specs.Keys], clock.ClockChanges, (spec, count) => publish(new(false,
                 [new(specs[spec], StateQuality.Known, "axiom.event-count", 1, Number: count)])), token);

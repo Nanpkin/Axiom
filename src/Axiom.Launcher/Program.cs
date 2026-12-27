@@ -55,7 +55,7 @@ internal static class Program
                     return child is null ? 1 : 0;
                 }
             }
-            var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException("无法确认当前用户。");
+            var sid = LocalUserPipe.ReadCurrentSid() ?? throw new UnauthorizedAccessException("无法确认当前用户。");
             if (maintenance)
             {
                 foreach (var name in new[] { "Axiom.ServiceHost", "Axiom.SessionAgent", "Axiom.WinUI" })

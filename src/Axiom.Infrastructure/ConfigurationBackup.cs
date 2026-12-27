@@ -36,18 +36,86 @@ public sealed partial class ConfigurationBackup(string directory)
         if (data.Length > ConfigurationTransfer.MaximumBytes) throw new InvalidDataException("配置超出备份容量。");
         return data;
     }
-    public byte[] Export() => Encode(Read());
+    public byte[] Export()
+    {
+        var source = Read();
+        RequireKnownLocalTasks(source.Tasks);
+        foreach (var task in source.Tasks) AutomationProtocol.RequireTaskCapacity(task);
+        // Only redact the portable archive. The in-memory concurrency check still covers the real binding.
+        return Encode(source with { Tasks = [.. source.Tasks.Select(RemoveOutputBinding)] });
+    }
+    private static AutomationTask RemoveOutputBinding(AutomationTask task)
+    {
+        if (task.Action.CapabilityId != OutputVolumeCapabilities.Set) return task;
+        OutputVolumeCapabilities.Validate(task.Action, allowUnbound: true);
+        return task with { Paused = true, Action = task.Action with
+        {
+            Parameters = task.Action.Parameters.SetItem(OutputVolumeCapabilities.Field, OutputVolumeCapabilities.Unbound)
+        } };
+    }
     public Plan Preview(byte[] bytes, Action<AutomationTask> validateTask)
     {
         if (bytes.Length is < 1 or > ConfigurationTransfer.MaximumBytes) throw new InvalidDataException("备份大小无效。");
         var incoming = JsonSerializer.Deserialize<Archive>(bytes, Strict) ?? throw new InvalidDataException("备份为空。");
         var current = Read();
+        RequireKnownLocalTasks(current.Tasks);
         var replacement = Prepare(incoming, current, validateTask);
         return new(replacement, SHA256.HashData(Encode(current)), Compare(current, replacement));
     }
+    // A downgraded Host can still list and remove unknown rules. It cannot safely
+    // redact their fields or replace them wholesale. Check declarations only,
+    // without contacting the Agent, looking up devices or resolving local paths.
+    private static void RequireKnownLocalTasks(AutomationTask[] tasks)
+    {
+        if (tasks.Length == 0) return;
+        var descriptors = BuiltInAutomationPlugins.Create().Append(new TrayToolPlugin())
+            .SelectMany(module => module.Detections.Select(d => d.Descriptor).Concat(module.Actions.Select(a => a.Descriptor)))
+            .DistinctBy(d => (d.Kind, d.Id)).ToDictionary(d => (d.Kind, d.Id));
+        void RequireKnown(TaskInvocation invocation, TaskCapabilityKind kind)
+        {
+            if (!descriptors.TryGetValue((kind, invocation.CapabilityId), out var capability) ||
+                invocation.SchemaVersion != capability.SchemaVersion ||
+                invocation.Parameters.Keys.Any(key => !capability.Fields.Any(field => field.Id == key)))
+                throw new InvalidDataException("未知能力、版本或字段。");
+        }
+        foreach (var task in tasks)
+        {
+            try
+            {
+                var leaves = TaskDetectionExpressions.ValidateTask(task);
+                if (task.Id == BrightnessWheelTool.TaskId)
+                {
+                    ValidateWheel(task);
+                    continue;
+                }
+                foreach (var detection in leaves) RequireKnown(detection, TaskCapabilityKind.Detection);
+                RequireKnown(task.Action, TaskCapabilityKind.Action);
+                if (task.Action.CapabilityId == OutputVolumeCapabilities.Set)
+                    OutputVolumeCapabilities.Validate(task.Action, allowUnbound: true);
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidDataException or JsonException)
+            {
+                var title = new string(task.Title.Where(c => !char.IsControl(c)).Take(120).ToArray());
+                throw new InvalidDataException($"无法安全处理本机规则“{title}”的版本或参数，未导出或替换配置。请使用支持该规则的版本，或在规则库核对并处理此规则后重试。", error);
+            }
+        }
+    }
+
+    private static BrightnessWheelSettings ValidateWheel(AutomationTask task)
+    {
+        if (task.Title != BrightnessWheelTool.Name || task.SchemaVersion != 1 || task.Detection.CapabilityId != BrightnessWheelTool.Trigger ||
+            task.Detection.SchemaVersion != 1 || task.Action.CapabilityId != BrightnessWheelTool.Command || task.Action.SchemaVersion != 1 ||
+            task.Action.Parameters.Count != 0 || task.Detection.Parameters.Keys.Any(k => k is not ("manual" or "settings")) ||
+            !task.Detection.Parameters.TryGetValue("settings", out var json) || string.IsNullOrEmpty(json))
+            throw new InvalidDataException("亮度滚轮配置无效。");
+        var settings = Parse<BrightnessWheelSettings>(json);
+        BrightnessWheelTool.Validate(settings);
+        return settings;
+    }
+
     private static Archive Prepare(Archive input, Archive local, Action<AutomationTask> validateTask)
     {
-        if (input.Format != 1 || input.Tasks.Length > AutomationTaskLimits.MaximumTasks || input.Hdr.Length > 32 ||
+        if (input.Format != 1 || input.Tasks.Length > AutomationTaskLimits.MaximumTasks || input.Hdr.Length > GameHdrProtocol.MaximumRules ||
             input.Drafts.Length > 64 || input.Groups.Length > ProcessGroups.MaximumGroups || input.Shortcuts.Length > KeyboardShortcuts.MaximumBindings)
             throw new InvalidDataException("备份版本或配置数量不受支持。");
         static void Unique(IEnumerable<string> ids)
@@ -69,22 +137,16 @@ public sealed partial class ConfigurationBackup(string directory)
         static long Next(long? old) => checked((old ?? 0) + 1);
         var tasks = input.Tasks.Select(t =>
         {
-            var paused = t with { Paused = true, Version = Next(local.Tasks.SingleOrDefault(a => a.Id == t.Id)?.Version) };
+            var paused = RemoveOutputBinding(t) with { Paused = true, Version = Next(local.Tasks.SingleOrDefault(a => a.Id == t.Id)?.Version) };
             TaskDetectionExpressions.ValidateTask(paused);
             if (t.Id == BrightnessWheelTool.TaskId)
             {
-                if (t.Title != BrightnessWheelTool.Name || t.SchemaVersion != 1 || t.Detection.CapabilityId != BrightnessWheelTool.Trigger ||
-                    t.Detection.SchemaVersion != 1 || t.Action.CapabilityId != BrightnessWheelTool.Command || t.Action.SchemaVersion != 1 ||
-                    t.Action.Parameters.Count != 0 || t.Detection.Parameters.Keys.Any(k => k is not ("manual" or "settings")))
-                    throw new InvalidDataException("亮度滚轮配置无效。");
-                var settings = Parse<BrightnessWheelSettings>(t.Detection.Parameters["settings"]);
-                BrightnessWheelTool.Validate(settings);
+                var settings = ValidateWheel(t);
                 paused = paused with { Detection = t.Detection with { Parameters = t.Detection.Parameters.SetItem("manual", "false")
                     .SetItem("settings", JsonSerializer.Serialize(settings with { Enabled = false, Version = paused.Version })) } };
             }
             else validateTask(paused);
-            if (JsonSerializer.SerializeToUtf8Bytes(paused, Strict).Length > AutomationProtocol.MaximumFrame)
-                throw new InvalidDataException("单条任务超过容量。");
+            AutomationProtocol.RequireTaskCapacity(paused);
             return paused;
         }).ToArray();
         var compiler = GameHdrTasks.CreateCompiler();
@@ -118,6 +180,8 @@ public sealed partial class ConfigurationBackup(string directory)
     private static string Compare(Archive current, Archive next)
     {
         var lines = new List<string>();
+        if (next.Tasks.Any(t => t.Action.CapabilityId == OutputVolumeCapabilities.Set))
+            lines.Add("指定输出设备音量的规则需在本机重新选择耳机或音箱后才能启用。");
         void CompareItems<T>(string label, T[] old, T[] replacement, Func<T, string> id, Func<T, string> name, Func<T, T> comparable)
         {
             var previous = old.ToDictionary(id);

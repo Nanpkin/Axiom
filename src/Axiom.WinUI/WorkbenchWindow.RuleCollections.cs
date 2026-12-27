@@ -102,26 +102,75 @@ public sealed partial class WorkbenchWindow
         AutomationProperties.SetName(button, label); ToolTipService.SetToolTip(button, label); return button;
     }
 
-    private Button BuildRuleMenu(AutomationTask task, string detail)
+    private string RuleDetails(AutomationTask task)
+    {
+        var detail = DetectionSummary(task) + "\n" + Summary(task.Action, TaskCapabilityKind.Action);
+        if (task.RunConditions is { } gates)
+        {
+            if (gates.Hdr != "any") detail += gates.Hdr == "off" ? "\n主屏 HDR 关闭时运行" : "\n主屏 HDR 开启时运行";
+            if (gates.TimeWindow is { } allowed) detail += "\n" + TimeWindowLabel(allowed).Replace("接受新触发", "允许运行");
+        }
+        if (task.TimeWindow is { } window)
+        {
+            detail += "\n" + TimeWindowLabel(window);
+            if (status?.Observations.FirstOrDefault(o => o.TaskId == task.Id)?.Value is { } admission) detail += "\n" + admission;
+        }
+        return detail;
+    }
+
+    private Button BuildRuleMenu(AutomationTask task)
     {
         var button = RuleIconButton("\uE712", "更多操作：" + task.Title);
-        var menu = new MenuFlyout(); button.Flyout = menu;
+        button.Click += (_, _) =>
+        {
+            if (button.IsLoaded && CurrentRule(task)) OpenRuleMenu(task, button);
+        };
+        return button;
+    }
+
+    private void OpenRuleMenu(AutomationTask task, Button button)
+    {
+        var menu = new MenuFlyout();
         var information = new MenuFlyoutItem { Text = "规则详情", Icon = new FontIcon { Glyph = "\uE946" } };
-        information.Click += async (_, _) => await ShowDialogAsync(new ContentDialog { XamlRoot = shell.XamlRoot,
-            Title = task.Title, CloseButtonText = "关闭", Content = new ScrollViewer { MaxHeight = 360,
-                Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } } });
+        information.Click += async (_, _) =>
+        {
+            if (!CurrentRule(task)) return;
+            await ShowDialogAsync(new ContentDialog { XamlRoot = shell.XamlRoot,
+                Title = task.Title, CloseButtonText = "关闭", Content = new ScrollViewer { MaxHeight = 360,
+                    Content = new TextBlock { Text = RuleDetails(task), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } } });
+        };
         menu.Items.Add(information);
         var history = new MenuFlyoutItem { Text = "查看状态与活动", Icon = new FontIcon { Glyph = "\uE81C" } };
-        history.Click += async (_, _) => await OpenActivityAsync(task);
+        history.Click += async (_, _) => { if (CurrentRule(task)) await OpenActivityAsync(task); };
         menu.Items.Add(history);
-        var move = new MenuFlyoutSubItem { Text = "移至分类", IsEnabled = collectionsLoaded };
-        void Add(string id, string name)
+        if (!TaskEditorState.IsToolTask(task))
         {
-            var item = new ToggleMenuFlyoutItem { Text = name, IsChecked = ruleCollections.CollectionOf(task.Id) == id };
-            item.Click += (_, _) => SaveRuleCollections(ruleCollections.Move(task.Id, id)); move.Items.Add(item);
+            var copy = new MenuFlyoutItem { Text = "复制为暂停草稿", Icon = new SymbolIcon(Symbol.Copy),
+                IsEnabled = reachable && collectionsLoaded };
+            copy.Click += (_, _) =>
+            {
+                if (!CurrentRule(task) || status is null || !reachable || !collectionsLoaded) return;
+                try { editor.LoadPausedCopy(task, status, ruleCollections); }
+                catch (ArgumentException error) { ShowNotice(error.Message); return; }
+                EnterEditor(Page.Rules);
+                ShowNotice("副本尚未保存，默认暂停。保存时将沿用原分类，原规则保持不变。", true);
+            };
+            menu.Items.Add(copy);
         }
-        Add(RuleCollections.Unfiled, "未分类");
-        foreach (var collection in ruleCollections.Collections) Add(collection.Id, collection.Name);
-        menu.Items.Add(move); return button;
+        var move = new MenuFlyoutSubItem { Text = "移至分类", IsEnabled = collectionsLoaded };
+        var collections = ruleCollections;
+        var selected = collections.CollectionOf(task.Id);
+        foreach (var target in collections.MoveTargets())
+        {
+            var item = new ToggleMenuFlyoutItem { Text = target.Name, IsChecked = selected == target.Id };
+            item.Click += (_, _) =>
+            {
+                if (CurrentRule(task) && ReferenceEquals(collections, ruleCollections))
+                    SaveRuleCollections(collections.Move(task.Id, target.Id));
+            };
+            move.Items.Add(item);
+        }
+        menu.Items.Add(move);
+        menu.ShowAt(button);
     }
 }

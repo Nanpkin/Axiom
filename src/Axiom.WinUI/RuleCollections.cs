@@ -1,11 +1,59 @@
 using System.Text.Json;
+using Axiom.Contracts;
 using Axiom.Domain;
 
 namespace Axiom.WinUI;
 
-internal sealed record RuleListState(string Search = "", int Filter = 0, string? Highlight = null)
+internal sealed record RuleListState(string Search = "", int Filter = 0, string? Highlight = null,
+    string? DetectionId = null, string? ActionId = null)
 {
     public static readonly string[] States = ["所有状态", "已启用", "自动暂停", "手动暂停"];
+
+    public bool Filtered => !string.IsNullOrWhiteSpace(Search) || Filter != 0 || DetectionId is not null || ActionId is not null;
+
+    public static IEnumerable<TaskInvocation> Detections(AutomationTask task)
+    {
+        if (task.DetectionExpression is null) return [task.Detection];
+        return Leaves(task.DetectionExpression);
+        static IEnumerable<TaskInvocation> Leaves(TaskDetectionExpression node)
+        {
+            if (node.Kind == "leaf" && node.Invocation is not null) yield return node.Invocation;
+            if (!node.Children.IsDefault)
+                foreach (var child in node.Children) foreach (var leaf in Leaves(child)) yield return leaf;
+        }
+    }
+
+    // Match only declared program targets. Paths, launch arguments and device keys stay out of search.
+    public static IEnumerable<string> Names(AutomationTask task, RuleCollections collections, AutomationSnapshot snapshot)
+    {
+        var collection = collections.CollectionOf(task.Id);
+        yield return collections.Collections.FirstOrDefault(c => c.Id == collection)?.Name ?? "未分类";
+        foreach (var detection in Detections(task))
+            foreach (var name in Terms(detection, TaskCapabilityKind.Detection)) yield return name;
+        foreach (var name in Terms(task.Action, TaskCapabilityKind.Action)) yield return name;
+
+        IEnumerable<string> Terms(TaskInvocation invocation, TaskCapabilityKind kind)
+        {
+            var capability = snapshot.Capabilities.FirstOrDefault(c => c.Kind == kind && c.Id == invocation.CapabilityId);
+            if (capability is null) yield break;
+            yield return capability.Name;
+            if (capability.SchemaVersion != invocation.SchemaVersion) yield break;
+            foreach (var field in capability.Fields)
+            {
+                if (field.Kind is not (TaskFieldKind.ProcessSelection or TaskFieldKind.ExecutableSelection or TaskFieldKind.TraySelection)
+                    && field is not { Kind: TaskFieldKind.FilePath, Id: "executable" or "trayExecutable" }) continue;
+                if (!invocation.Parameters.TryGetValue(field.Id, out var value)) continue;
+                foreach (var target in ProcessGroups.SplitNames(value))
+                {
+                    var file = field.Kind == TaskFieldKind.ProcessSelection ? target : target[(target.LastIndexOfAny(['/', '\\']) + 1)..];
+                    if (ProcessGroups.ValidProcessName(file)) yield return file;
+                }
+            }
+        }
+    }
+
+    private bool MatchesDetection(AutomationTask task) => DetectionId is null || Detections(task).Any(d => d.CapabilityId == DetectionId);
+    private bool MatchesAction(AutomationTask task) => ActionId is null || task.Action.CapabilityId == ActionId;
 
     private bool MatchesSearch(AutomationTask task, Func<AutomationTask, IEnumerable<string?>> names)
     {
@@ -15,11 +63,13 @@ internal sealed record RuleListState(string Search = "", int Filter = 0, string?
     }
 
     public RuleListState Reveal(AutomationTask saved, string state, Func<AutomationTask, IEnumerable<string?>> names) =>
-        new(MatchesSearch(saved, names) ? Search : "", Filter > 0 && States[Filter] == state ? Filter : 0, saved.Id);
+        new(MatchesSearch(saved, names) ? Search : "", Filter > 0 && States[Filter] == state ? Filter : 0, saved.Id,
+            MatchesDetection(saved) ? DetectionId : null, MatchesAction(saved) ? ActionId : null);
 
     public AutomationTask[] Visible(IEnumerable<AutomationTask> tasks, RuleCollections collections,
         Func<AutomationTask, string> state, Func<AutomationTask, IEnumerable<string?>> names) =>
-        tasks.Where(t => collections.Includes(t.Id) && (Filter == 0 || state(t) == States[Filter]) && MatchesSearch(t, names))
+        tasks.Where(t => collections.Includes(t.Id) && (Filter == 0 || state(t) == States[Filter]) &&
+                MatchesAction(t) && MatchesDetection(t) && MatchesSearch(t, names))
             .OrderByDescending(t => t.Id == Highlight).ToArray();
 }
 
@@ -31,7 +81,11 @@ internal sealed record RuleCollections(RuleCollection[] Collections, Dictionary<
     public static RuleCollections Empty => new([], []);
     public string CollectionOf(string taskId) => Assignments.TryGetValue(taskId, out var id) && Collections.Any(x => x.Id == id) ? id : Unfiled;
     public bool Includes(string taskId) => Selected.Length == 0 || CollectionOf(taskId) == Selected;
-    public RuleCollections FileNew(string taskId) => Selected is "" or Unfiled ? this : Move(taskId, Selected);
+    public RuleCollections FileNew(string taskId, string? copyCollectionId = null)
+    {
+        var id = copyCollectionId ?? Selected;
+        return id is "" or Unfiled ? this : Move(taskId, id);
+    }
 
     public RuleCollections Rename(string? id, string name)
     {
@@ -55,6 +109,8 @@ internal sealed record RuleCollections(RuleCollection[] Collections, Dictionary<
         Assignments = Assignments.Where(x => x.Value != id).ToDictionary(),
         Selected = Selected == id ? "" : Selected
     };
+
+    public IEnumerable<RuleCollection> MoveTargets() => Collections.Prepend(new(Unfiled, "未分类"));
 
     public RuleCollections Move(string taskId, string id)
     {

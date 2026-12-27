@@ -8,17 +8,24 @@ namespace Axiom.Contracts;
 public sealed record ProviderResource(string CapabilityId, string ResourceId);
 public sealed record ProviderSample(ProviderResource Resource, StateQuality Quality, string SchemaId, int SchemaVersion,
     bool? Boolean = null, decimal? Number = null, string? Text = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LeaseRequestId { get; init; }
+}
 public sealed record ProviderMessage(int Version, string Type, string RequestId, DateTimeOffset? DeadlineUtc = null,
     ProviderResource[]? Resources = null, TaskInvocation? Invocation = null, Guid? CommandId = null,
     long Sequence = 0, ProviderSample[]? Samples = null, OutcomeStatus? Status = null, string? Reason = null,
     string[]? RequiredCapabilities = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TrayCatalog? Tray = null, UsageOptions? UsageOptions = null, UsageSample? UsageSample = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BrightnessWheelSettings? WheelSettings = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? WheelSteps = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? WheelSteps = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OutputDeviceChoice[]? OutputDevices = null);
 
 public static class ProviderProtocol
 {
+    // Only subscribers asking for correlated progress understand the extra sample field.
+    public const string LeaseProgressPrefix = "progress-";
     private static readonly JsonSerializerOptions Options = new() { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
     public static string PipeName(string sid, int? sessionId = null) => SessionPipeName.Create("axiom-providers-v1-", sid, sessionId);
     public static void Validate(ProviderMessage message, DateTimeOffset now)
@@ -37,7 +44,7 @@ public static class ProviderProtocol
         }
         if (message.Version != 1 || string.IsNullOrWhiteSpace(message.RequestId) || message.RequestId.Length > 64 ||
             message.DeadlineUtc is not { } deadline || deadline <= now || deadline > now.AddSeconds(maximumDeadlineSeconds) ||
-            message.Samples is not null || message.Status is not null || message.Reason is not null || message.Sequence < 0 ||
+            message.OutputDevices is not null || message.Samples is not null || message.Status is not null || message.Reason is not null || message.Sequence < 0 ||
             message.Sequence != 0 && message.Type is not ("lease-setting-update" or "lease-setting-release") || message.Tray is not null || message.UsageSample is not null)
             throw new InvalidDataException("Provider 请求无效。");
         if (message.WheelSteps is not null || message.WheelSettings is not null && message.Type != "observe-brightness-wheel") throw new InvalidDataException("滚轮字段不属于此操作。");
@@ -49,7 +56,7 @@ public static class ProviderProtocol
         if (message.Type == "observe-usage" && message.UsageOptions is not null && message.Invocation is null && message.CommandId is null && message.Resources is null && message.RequiredCapabilities is null) { UsageValidation.Options(message.UsageOptions); return; }
         if (message.UsageOptions is not null) throw new InvalidDataException("Unexpected observation options.");
         if (message.Type == "observe-tray" && message.Invocation?.CapabilityId == TrayCapabilities.Hide && message.CommandId is null && message.Resources is null && message.RequiredCapabilities is null) { TrayCapabilities.ValidateTargets(message.Invocation); return; }
-        if (message.Type == "read-tray" && message.Invocation is null && message.CommandId is null && message.Resources is null && message.RequiredCapabilities is null) return;
+        if (message.Type is "read-output-devices" or "read-tray" && message.Invocation is null && message.CommandId is null && message.Resources is null && message.RequiredCapabilities is null) return;
         if (message.Type == "observe" && message.Invocation is null && message.CommandId is null && message.Resources is { Length: <= 128 } resources &&
             message.RequiredCapabilities is { Length: > 0 and <= 128 } capabilities && capabilities.All(c => !string.IsNullOrWhiteSpace(c) && c.Length <= 128) &&
             resources.All(r => !string.IsNullOrWhiteSpace(r.CapabilityId) && r.CapabilityId.Length <= 128 && !string.IsNullOrWhiteSpace(r.ResourceId) && r.ResourceId.Length <= 1024) &&

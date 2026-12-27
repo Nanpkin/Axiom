@@ -113,6 +113,13 @@ internal static class RuleBehaviorSummary
                         1 => "所选程序正在运行",
                         _ => $"所选 {count} 个程序中至少有一个正在运行"
                     };
+                case ExternalDisplayCapabilities.Active:
+                    return invocation.Parameters.GetValueOrDefault("state") switch
+                    {
+                        "external" => "有外接显示器参与显示",
+                        "internal-only" => "仅内置显示器参与显示",
+                        _ => "外接显示器条件待确认"
+                    };
                 case DisplayCountCapabilities.Count:
                     var comparison = invocation.Parameters.GetValueOrDefault("comparison") switch
                     {
@@ -157,6 +164,8 @@ internal static class RuleBehaviorSummary
             }
             if (field.Kind is TaskFieldKind.ProcessSelection or TaskFieldKind.ExecutableSelection or TaskFieldKind.TraySelection)
                 parts.Add(CountTargets(value) + " 个程序");
+            else if (type.Id == OutputVolumeCapabilities.Set && field.Id == OutputVolumeCapabilities.Field)
+                parts.Add(OutputVolumeCapabilities.IsKey(value) ? "仅限所选设备" : "需重新选择设备");
             else if (field.Kind == TaskFieldKind.Resource && !field.Choices.Any(c => c.Value == value)) parts.Add("目标未确认");
             else if (field.Kind == TaskFieldKind.Choice && field.Group is null)
                 parts.Add(field.Choices.FirstOrDefault(c => c.Value == value)?.Label ?? "选项未确认");

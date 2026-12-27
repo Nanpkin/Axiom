@@ -91,7 +91,8 @@ public sealed partial class SqliteAutomationTaskStore : IDisposable
             if (current == 0)
             {
                 cmd.CommandText = "SELECT COUNT(*) FROM automation_tasks;";
-                if (Convert.ToInt64(cmd.ExecuteScalar()) >= AutomationTaskLimits.MaximumTasks) throw new InvalidOperationException("最多保存 128 个扩展任务。");
+                if (Convert.ToInt64(cmd.ExecuteScalar()) >= AutomationTaskLimits.MaximumTasks)
+                    throw new InvalidOperationException($"最多保存 {AutomationTaskLimits.MaximumTasks} 个扩展任务。");
             }
             var saved = task with { Version = current == 0 ? NextCreatedVersion(tx, task.Id) : checked(current + 1) };
             cmd.CommandText = "INSERT INTO automation_tasks VALUES($id,$version,$config) ON CONFLICT(id) DO UPDATE SET version=$version,configuration=$config;";

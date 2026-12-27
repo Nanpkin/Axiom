@@ -159,10 +159,14 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
             await ProviderProtocol.WriteAsync(pipe, new(1, "invoke", id, command.Deadline, Invocation: invocation, CommandId: command.CommandId), timeout.Token);
             var response = await ProviderProtocol.ReadAsync(pipe, timeout.Token);
             if (response.Version != 1 || response.Type != "result" || response.RequestId != id || response.CommandId != command.CommandId ||
-                response.Status is not (OutcomeStatus.Succeeded or OutcomeStatus.Failed or OutcomeStatus.Rejected) || string.IsNullOrWhiteSpace(response.Reason))
+                response.Status is not (OutcomeStatus.Succeeded or OutcomeStatus.Failed or OutcomeStatus.Rejected) &&
+                    !(invocation.CapabilityId == TrayCapabilities.Hide && response.Status == OutcomeStatus.Unknown) ||
+                string.IsNullOrWhiteSpace(response.Reason))
                 throw new InvalidDataException("Provider 回执无效。");
             await CompleteWindowAttemptsAsync(attempts, response.Status.Value);
-            RecordCommand(invocation.CapabilityId is TrayCapabilities.Hide or TrayCapabilities.Show
+            if (response.Status == OutcomeStatus.Unknown)
+                RecordCommand("托盘隐藏未确认", response.Reason, ActivityLevel.Warning);
+            else RecordCommand(invocation.CapabilityId is TrayCapabilities.Hide or TrayCapabilities.Show
                 ? response.Status == OutcomeStatus.Succeeded ? "托盘检查完成" : "托盘处理未完成"
                 : response.Status == OutcomeStatus.Succeeded ? "自动化动作已完成" : "自动化动作未完成", response.Reason,
                 response.Status == OutcomeStatus.Succeeded ? ActivityLevel.Success : ActivityLevel.Error);
@@ -252,7 +256,15 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
     public Task<RuleStatus?> ReadRuleStatusAsync(string id, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        lock (statusGate) return Task.FromResult(reader.Status(id));
+        lock (statusGate) return Task.FromResult(reader.Status(id, scope, observationReasons, TrayFollowStatus));
+    }
+    internal RuleConditionReport? ReadRuleConditions(string id, long version, CancellationToken token)
+    {
+        lock (statusGate)
+        {
+            token.ThrowIfCancellationRequested();
+            return reader.Conditions(id, version);
+        }
     }
     private async Task RefreshObservationAsync(bool freshBaseline = false)
     {
@@ -281,6 +293,20 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
         watchCancel = new(); watcher = WatchAsync(resources, watchCancel.Token);
     }
     private NamedPipeClientStream Client() => LocalUserPipe.Create(ProviderProtocol.PipeName(sid));
+    internal static async Task<ProviderMessage> ReadInitialObservationAsync(Stream pipe, TimeSpan timeout, CancellationToken token)
+    {
+        // Allow the agent's 30s startup budget plus cleanup and error delivery. Quiet streams have no idle timeout.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            var response = await ProviderProtocol.ReadAsync(pipe, deadline.Token);
+            if (response.Type == "update") throw new InvalidDataException("检测更新缺少初始快照。");
+            return response;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { throw new TimeoutException("等待会话程序初始检测快照超时。"); }
+    }
     private async Task WatchAsync(ResourceKey[] held, CancellationToken token)
     {
         var keys = held.Where(k => bindings[k.CapabilityId].Descriptor.Observe && bindings[k.CapabilityId].Descriptor.Location == ExecutionLocation.SessionAgent).ToArray();
@@ -309,36 +335,58 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                         if (!inherited) engine.ApplySnapshot(startupSource, input!.Sequence++, local.Select(StartupBaseline).ToArray());
                     }
                 using var pipe = Client(); await pipe.ConnectForUserAsync(2000, token);
-                var id = Guid.NewGuid().ToString("N");
+                var id = ProviderProtocol.LeaseProgressPrefix + Guid.NewGuid().ToString("N");
                 await ProviderProtocol.WriteAsync(pipe, new(1, "observe", id, DateTimeOffset.UtcNow.AddSeconds(5), Resources: wire,
                     RequiredCapabilities: held.Where(k => bindings[k.CapabilityId].Descriptor.Location == ExecutionLocation.SessionAgent).Select(k => k.CapabilityId).Distinct().ToArray()), token);
                 while (!token.IsCancellationRequested)
                 {
-                    var response = await ProviderProtocol.ReadAsync(pipe, token);
+                    var response = expected == 0 ? await ReadInitialObservationAsync(pipe, TimeSpan.FromSeconds(40), token)
+                        : await ProviderProtocol.ReadAsync(pipe, token);
                     if (response.Type == "result") throw new InvalidDataException(response.Reason ?? "Provider 订阅失败。");
                     if (response.Version != 1 || response.RequestId != id || response.Sequence != expected++ || response.Samples is not { } samples ||
                         response.Type is not ("snapshot" or "update")) throw new InvalidDataException("Provider 检测流中断或缺失事件。");
                     if (samples.Any(s => !mapping.ContainsKey(s.Resource)) || samples.Select(s => s.Resource).Distinct().Count() != samples.Length)
                         throw new InvalidDataException("Provider 返回未请求的检测资源。");
-                    lock (statusGate)
+                    if (samples.Any(s => s.Reason is { Length: > 300 })) throw new InvalidDataException("检测原因过长。");
+
+                    // Publish only accepted frames, under the same statusGate as the engine mutation.
+                    // A reason may change even if the measured value is unchanged.
+                    void PublishReasons(UpdateResult result)
+                    {
+                        if (result.Status is not (UpdateStatus.Accepted or UpdateStatus.Unchanged))
+                            throw new InvalidDataException("检测帧未被接收。");
+                        HashSet<string>? processWarnings = null;
                         foreach (var sample in samples)
                         {
                             var key = mapping[sample.Resource];
-                            if (sample.Reason is { Length: > 300 }) throw new InvalidDataException("检测原因过长。");
                             if (sample.Quality != StateQuality.Known && !string.IsNullOrWhiteSpace(sample.Reason))
                             {
-                                if (observationReasons.GetValueOrDefault(key) != sample.Reason) Record("检测暂不可用", (key.CapabilityId == ScreenContentCapabilities.Bright ? "主屏画面分析" : key.ResourceId) + "：" + sample.Reason, ActivityLevel.Warning);
+                                if (observationReasons.GetValueOrDefault(key) != sample.Reason)
+                                {
+                                    // One process notification failure can invalidate every watched
+                                    // game. Keep each reason for status but log it once per frame.
+                                    if (key.CapabilityId == "process.running")
+                                    {
+                                        if ((processWarnings ??= []).Add(sample.Reason))
+                                            Record("检测暂不可用", "进程检测：" + sample.Reason, ActivityLevel.Warning);
+                                    }
+                                    else Record("检测暂不可用", (key.CapabilityId == ScreenContentCapabilities.Bright ? "主屏画面分析" : key.ResourceId) + "：" + sample.Reason, ActivityLevel.Warning);
+                                }
                                 observationReasons[key] = sample.Reason;
                             }
                             else if (key.CapabilityId == ConditionRestoreCapabilities.TrayVisibility && sample.Reason?.StartsWith("托盘跟随：", StringComparison.Ordinal) == true)
                             {
-                                if (observationReasons.GetValueOrDefault(key) != sample.Reason)
-                                    Record("托盘状态核对", sample.Reason, ActivityLevel.Information);
-                                observationReasons[key] = sample.Reason;
+                                ObserveTrayFollow(key, sample);
                             }
+                            else if (key.CapabilityId == HotkeyCapabilities.Pressed &&
+                                key.ResourceId.StartsWith(HotkeyCapabilities.StreamPrefix, StringComparison.Ordinal) &&
+                                sample.Reason == HotkeyCapabilities.WaitingForStream)
+                                observationReasons[key] = HotkeyCapabilities.WaitingForStream;
                             else if (key.CapabilityId is OnceTimeCapabilities.Due or ScreenContentCapabilities.Bright && !string.IsNullOrWhiteSpace(sample.Reason)) observationReasons[key] = sample.Reason;
                             else observationReasons.Remove(key);
                         }
+                    }
+
                     var observations = samples.Select(s => new Observation(mapping[s.Resource], s.Quality,
                         s.Quality == StateQuality.Known ? s.Boolean is { } b ? StateValue.From(new(s.SchemaId, s.SchemaVersion), b) :
                             s.Number is { } n ? StateValue.From(new(s.SchemaId, s.SchemaVersion), n) :
@@ -346,9 +394,13 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                     if (response.Type == "snapshot")
                     {
                         if (observations.Length != keys.Length) throw new InvalidDataException("Provider 快照不完整。");
-                        if (source is not null)
-                            lock (statusGate) engine.ApplySnapshot(source, currentWatch!.Sequence++, WindowSnapshot(currentWatch, observations));
-                        lock (statusGate) ObserveGameProcesses(observations, baseline: true);
+                        lock (statusGate)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (source is not null)
+                                PublishReasons(engine.ApplySnapshot(source, currentWatch!.Sequence++, WindowSnapshot(currentWatch, observations)));
+                            ObserveGameProcesses(observations, baseline: true);
+                        }
                         // A live subscription can legitimately contain an unavailable individual resource.
                         // Keep unrelated rules working; Engine retains Unknown for that resource.
                         var plan = engine.GetObservationPlan();
@@ -396,24 +448,25 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                         if (!connected || observations.Length != 1) throw new InvalidDataException("检测事件无效。");
                         lock (statusGate)
                         {
+                            token.ThrowIfCancellationRequested();
                             if (observations[0].Key.CapabilityId == WindowOnceCapabilities.Due && observations[0].Quality == StateQuality.Known)
                             {
                                 var key = observations[0].Key;
                                 var wasKnown = currentWatch!.ProviderKnown.Contains(key);
                                 SetWindowProviderQuality(currentWatch, key, true);
                                 if (!wasKnown)
-                                    engine.Update(source!, currentWatch.Sequence++, new(key, StateQuality.Known,
-                                        StateValue.From(new("axiom.event-count", 1), currentWatch.Counters[key]), clock.UtcNow));
+                                    PublishReasons(engine.Update(source!, currentWatch.Sequence++, new(key, StateQuality.Known,
+                                        StateValue.From(new("axiom.event-count", 1), currentWatch.Counters[key]), clock.UtcNow)));
                                 OfferWindowOpportunity(currentWatch, key);
                             }
                             else
                             {
                                 if (observations[0].Key.CapabilityId == WindowOnceCapabilities.Due)
                                     SetWindowProviderQuality(currentWatch!, observations[0].Key, false);
-                                engine.Update(source!, currentWatch!.Sequence++, observations[0]);
+                                PublishReasons(engine.Update(source!, currentWatch!.Sequence++, observations[0]));
                             }
+                            ObserveGameProcesses(observations, baseline: false);
                         }
-                        lock (statusGate) ObserveGameProcesses(observations, baseline: false);
                         if (observations[0].Key.CapabilityId == HotkeyCapabilities.Pressed && observations[0].Quality == StateQuality.Known)
                             Record("快捷键已按下", (samples[0].Reason ?? observations[0].Key.ResourceId), ActivityLevel.Information);
                         if (observations[0].Key.CapabilityId == SystemEventCapabilities.Event && observations[0].Quality == StateQuality.Known)
@@ -438,8 +491,18 @@ internal sealed partial class PluginTaskRuntime : IAutomationTaskBackend, IRuleS
                     }
                 }
                 lock (statusGate) { if (!token.IsCancellationRequested || stopping) { gameProcesses.Clear(); PublishGameMode(); } }
-                lock (statusGate) { connected = false; PublishRunStates(); }
-                EndWindowWatch(currentWatch); if (source is not null) engine.ReleaseSource(source);
+                EndWindowWatch(currentWatch);
+                lock (statusGate)
+                {
+                    connected = false;
+                    if (source is not null)
+                    {
+                        engine.ReleaseSource(source);
+                        // A replacement source starts unknown even when it watches the same resources.
+                        foreach (var key in keys) observationReasons.Remove(key);
+                    }
+                    PublishRunStates();
+                }
             }
             try { await Task.Delay(TimeSpan.FromSeconds(5), token); } catch (OperationCanceledException) { break; }
         }

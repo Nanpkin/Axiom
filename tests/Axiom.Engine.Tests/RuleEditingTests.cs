@@ -71,6 +71,83 @@ public sealed class RuleEditingTests
     }
 
     [Fact]
+    public void DirectSaveKeepsLaterEditsAndAdoptsOnlyTheConfirmedRevision()
+    {
+        var editor = new TaskEditorState();
+        editor.LoadDraft(Game() with { Version = 0 });
+        var sent = editor.Build();
+        var committed = sent with { Version = 1 };
+        var before = editor.Session;
+        editor.Title = "Later";
+        editor.Paused = true;
+        editor.SetParameter(TaskCapabilityKind.Action, "enabled", "false");
+        Assert.True(editor.AcceptReceipt(sent, committed, committed));
+        Assert.True(editor.Dirty);
+        Assert.Equal(before, editor.Session);
+        var next = editor.Build();
+        Assert.Equal(1, next.Version);
+        Assert.Equal("Later", next.Title);
+        Assert.True(next.Paused);
+        Assert.Equal("false", next.Action.Parameters["enabled"]);
+        editor.Load(committed);
+        Assert.NotEqual(before, editor.Session);
+    }
+
+    [Fact]
+    public void DirectSaveKeepsInProgressTreeWithoutRecompilingIt()
+    {
+        var editor = new TaskEditorState();
+        editor.Load(Game());
+        var sent = editor.Build();
+        var committed = sent with { Version = 2 };
+        editor.EnableComposite([new ProcessRunningTaskDetection().Descriptor], []);
+        Assert.False(editor.Complete);
+        Assert.True(editor.AcceptReceipt(sent, committed, committed));
+        Assert.True(editor.Composite);
+        Assert.False(editor.Complete);
+        Assert.True(editor.Dirty);
+        Assert.Equal(2, editor.Version);
+    }
+
+    [Fact]
+    public void DirectSaveCannotAdoptNewerOrUnrelatedDataAndAllowsHdrPathNormalization()
+    {
+        var editor = new TaskEditorState();
+        editor.Load(Game());
+        editor.Title = " Game ";
+        var sent = editor.Build();
+        var committed = sent with { Version = 2,
+            Action = sent.Action with { Parameters = sent.Action.Parameters.SetItem("display", "normalized") } };
+        Assert.Throws<InvalidDataException>(() => editor.AcceptReceipt(sent, null, committed));
+        Assert.Throws<InvalidDataException>(() => editor.AcceptReceipt(sent, Game(), committed));
+        Assert.Throws<InvalidDataException>(() => editor.AcceptReceipt(sent, committed, committed with { Version = 3 }));
+        Assert.Throws<InvalidDataException>(() => editor.AcceptReceipt(sent, committed, committed with { Title = "other" }));
+        Assert.Equal(1, editor.Version);
+        Assert.False(editor.AcceptReceipt(sent, committed, committed));
+        Assert.Equal(2, editor.Version);
+    }
+
+    [Fact]
+    public void ConsistentRepliesCannotSubstituteAnotherDeviceOrHdrTargetState()
+    {
+        var editor = new TaskEditorState();
+        var volume = new TaskInvocation(OutputVolumeCapabilities.Set, 1,
+            System.Collections.Immutable.ImmutableDictionary<string, string>.Empty
+                .Add(OutputVolumeCapabilities.Field, new string('A', 64)).Add("percent", "30").Add("delaySeconds", "0"));
+        foreach (var sent in new[] { Game() with { Action = volume }, Game() })
+        {
+            editor.Load(sent);
+            var edited = sent.Action.CapabilityId == OutputVolumeCapabilities.Set
+                ? sent.Action.Parameters.SetItem(OutputVolumeCapabilities.Field, new string('B', 64))
+                : sent.Action.Parameters.SetItem("enabled", "false");
+            var other = sent with { Version = 2, Action = sent.Action with { Parameters = edited } };
+            Assert.Throws<InvalidDataException>(() => editor.AcceptReceipt(sent, other, other));
+            Assert.Equal(sent.Version, editor.Version);
+            Assert.False(editor.Dirty);
+        }
+    }
+
+    [Fact]
     public void VerifyUnknownSaveKeepsLaterEditsAndNeverAdoptsUnrelatedOrNewerRevisions()
     {
         var sent = Game() with { Version = 0 };

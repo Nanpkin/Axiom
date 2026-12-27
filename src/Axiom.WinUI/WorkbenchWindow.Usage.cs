@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Axiom.Contracts;
@@ -204,7 +203,7 @@ public sealed partial class WorkbenchWindow
                 var options = new UsageOptions(new[] { 5, 15, 30, 60, 120 }[duration.SelectedIndex], foreground.IsChecked == true, starts.IsChecked == true,
                     exclusions.Text.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries), purpose.Text, system.IsChecked == true, exits.IsChecked == true, windows.IsChecked == true, audio.IsChecked == true);
                 UsageValidation.Options(options);
-                var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException();
+                var sid = LocalUserPipe.ReadCurrentSid() ?? throw new UnauthorizedAccessException();
                 pendingLease = LocalUserPipe.Create(AutomationProtocol.PipeName(sid)); pendingUsageLease = pendingLease;
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12)); await pendingLease.ConnectForUserAsync(3000, timeout.Token);
                 var id = Guid.NewGuid().ToString("N");

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Axiom.Providers.Windows/Axiom.Providers.Windows.csproj" />
+  </ItemGroup>
+</Project>

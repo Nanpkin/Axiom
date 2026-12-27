@@ -62,23 +62,85 @@ internal sealed class PluginTaskReader(EngineHost engine, RuntimeClock clock,
             ? "上次触发已跳过：不在允许时段，进入时段不会补执行。"
             : task.TimeWindow!.Contains(clock.UtcNow, clock.LocalTimeZone) ? "读取时在允许时段；等待新的条件边沿。" : "读取时在时段外；新的触发将跳过。", task.Id);
 
-    internal RuleStatus? Status(string id)
+    internal RuleConditionReport? Conditions(string id, long version)
+    {
+        var task = Active.SingleOrDefault(t => t.Id == id && t.Version == version && Visible(t));
+        if (task?.DetectionExpression is not { } expression || engine.InspectConditions(id, version) is not { } reading)
+            return null;
+        return RuleStatusPresentation.Conditions(expression, reading, catalog);
+    }
+
+    internal RuleStatus? Status(string id, ResourceScope scope, IReadOnlyDictionary<ResourceKey, string> reasons,
+        Func<AutomationTask, bool, string> followStatus)
     {
         if (unavailable.TryGetValue(id, out var old))
             return new(old.Version, clock.UtcNow, "检测或动作暂不可用", "已保留配置，请检查规则设置。");
         var task = Active.SingleOrDefault(t => t.Id == id && Visible(t));
-        return task is null ? null : RuleStatusPresentation.Describe(engine.ReadRuleExecution(id), task.Version, clock.UtcNow);
+        if (task is null) return null;
+        var view = engine.ReadRuleExecution(id);
+        var follow = task.Action.CapabilityId == ConditionRestoreCapabilities.TrayVisibility &&
+            task.Action.Parameters.GetValueOrDefault("followCondition") == "true";
+        var status = RuleStatusPresentation.Describe(view, task.Version, clock.UtcNow,
+            follow ? followStatus(task, view?.Value == TruthValue.True) : null);
+        if (view is { Value: TruthValue.False, Condition: ConditionKind.Event } && view.Version == task.Version &&
+            task.Detection.CapabilityId == HotkeyCapabilities.Pressed && HotkeyCapabilities.RequiresStream(task.Detection) &&
+            reasons.GetValueOrDefault(new(HotkeyCapabilities.Pressed, HotkeyCapabilities.DetectionResource(task.Detection), scope)) == HotkeyCapabilities.WaitingForStream)
+            return status with { Detection = HotkeyCapabilities.WaitingForStream };
+        return status;
     }
 }
 
 internal static class RuleStatusPresentation
 {
-    internal static RuleStatus Describe(RuleExecutionView? view, long version, DateTimeOffset now)
+    // A public leaf may compile to several engine nodes (e.g. several programs).
+    // Keep only the result at the corresponding subtree root, never the configured targets.
+    internal static RuleConditionReport Conditions(TaskDetectionExpression expression, RuleConditionReading reading,
+        ImmutableArray<TaskCapability> catalog)
+    {
+        TaskDetectionExpressions.Validate(expression);
+        var rows = new List<RuleConditionRow>();
+        var leaf = 0;
+        Visit(expression, reading.Root, 0);
+        return new(Describe(reading.Execution, reading.Execution.Version, reading.AtUtc), reading.InsideWindow, reading.Follow, [.. rows]);
+
+        void Visit(TaskDetectionExpression node, ConditionReading value, int depth)
+        {
+            if (node.Invocation is { } invocation)
+            {
+                var descriptor = catalog.FirstOrDefault(c => c.Kind == TaskCapabilityKind.Detection &&
+                    c.Id == invocation.CapabilityId && c.SchemaVersion == invocation.SchemaVersion);
+                var name = descriptor?.Name is { Length: > 0 and <= 120 } label ? label : "检测条件";
+                var reason = value.Value switch
+                {
+                    TruthValue.False => "未满足设定条件",
+                    TruthValue.Unknown when value.InputQuality == StateQuality.Unavailable => "检测不可用",
+                    TruthValue.Unknown when value.InputQuality == StateQuality.Stale => "检测数据已过期",
+                    TruthValue.Unknown => "暂无有效的检测结果",
+                    _ => null
+                };
+                rows.Add(new(depth, $"条件 {++leaf} · {name}", value.Value, reason));
+                return;
+            }
+            var title = (node.Kind, value.Kind) switch
+            {
+                ("all", ConditionKind.All) => "全部满足",
+                ("any", ConditionKind.Any) => "任一满足",
+                ("not", ConditionKind.Not) => "取反",
+                _ => throw new InvalidDataException("组合条件结构已变化。")
+            };
+            if (node.Children.Length != value.Children.Length) throw new InvalidDataException("组合条件数量已变化。");
+            rows.Add(new(depth, title, value.Value, null));
+            for (var i = 0; i < node.Children.Length; i++) Visit(node.Children[i], value.Children[i], depth + 1);
+        }
+    }
+
+    internal static RuleStatus Describe(RuleExecutionView? view, long version, DateTimeOffset now, string? followStatus = null)
     {
         if (view is null || view.Version != version)
             return new(version, now, "当前版本暂无检测结果", "尚未取得当前版本的执行状态。");
         var detection = (view.Condition, view.Value) switch
         {
+            _ when view.EvaluationReason is "Debounce" or "MinimumDuration" => "条件仍在确认",
             (ConditionKind.Event, TruthValue.True) => "已收到事件",
             (ConditionKind.Event, TruthValue.False) => "等待事件",
             (_, TruthValue.True) => "条件成立",
@@ -120,7 +182,7 @@ internal static class RuleStatusPresentation
             { ResourceStatus: DecisionStatus.AwaitingObservation } => "等待新的资源状态",
             { ResourceStatus: DecisionStatus.Running or DecisionStatus.Queued } => "资源正被其他操作占用",
             { Action: RuleActionKind.Command } => "等待下一次触发",
-            { ResourceStatus: DecisionStatus.Confirmed, ResourceReason: "Observed target satisfied" } => "已检测到目标状态",
+            { ResourceStatus: DecisionStatus.Confirmed, ResourceReason: "Observed target satisfied" } => followStatus ?? "已检测到目标状态",
             _ => "目标状态待确认"
         };
         if (view.HasTarget && view.Value == TruthValue.False) detection += "，采用另一侧目标";

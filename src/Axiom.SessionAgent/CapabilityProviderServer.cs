@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using System.Threading.Channels;
 using Axiom.Contracts;
 using Axiom.Domain;
@@ -38,7 +37,7 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
             try
             {
                 request = await ProviderProtocol.ReadAsync(pipe, lifetime.Token);
-                string? caller = null; pipe.RunAsClient(() => caller = WindowsIdentity.GetCurrent().User?.Value);
+                var caller = pipe.ReadClientSid();
                 if (caller != sid) throw new UnauthorizedAccessException("Provider 用户不匹配。");
                 GameHdrPipePeer.RequireHost(pipe);
                 ProviderProtocol.Validate(request, DateTimeOffset.UtcNow);
@@ -71,6 +70,16 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
                 {
                     lifetime.CancelAfter(TimeSpan.FromMinutes(request.UsageOptions!.Minutes));
                     await UsageObservationStream.RunAsync(pipe, request, lifetime.Token); return;
+                }
+                if (request.Type == "read-output-devices")
+                {
+                    if (!registry.ContainsKey(OutputVolumeCapabilities.Set)) throw new ArgumentException("当前会话不支持指定播放设备。");
+                    lifetime.CancelAfter(request.DeadlineUtc!.Value - DateTimeOffset.UtcNow);
+                    var outputs = await WindowsAudioPlayback.ReadOutputsAsync(lifetime.Token);
+                    var choices = outputs.Select(d => new OutputDeviceChoice(d.Key, d.Label)).ToArray();
+                    OutputVolumeCapabilities.ValidateCatalog(choices);
+                    await ProviderProtocol.WriteAsync(pipe, new(1, "output-devices", request.RequestId, OutputDevices: choices), lifetime.Token);
+                    return;
                 }
                 if (request.Type == "read-tray")
                 {
@@ -151,54 +160,7 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
                         catch (Exception error) when (error is EndOfStreamException or OperationCanceledException) { }
                         return;
                     }
-                    var queue = Channel.CreateBounded<(ISessionCapabilityProvider Provider, ProviderUpdate Update)>(256);
-                    // Overflow aborts the subscription; host treats disconnect as Unknown and reacquires a baseline.
-                    var watchers = groups.Select(g => g.Key.ObserveAsync(g.ToArray(), update =>
-                    { if (!queue.Writer.TryWrite((g.Key, update))) lifetime.Cancel(); }, lifetime.Token)).ToArray();
-                    var pending = groups.Select(g => g.Key).ToHashSet(); var initial = new List<ProviderSample>();
-                    var watcherEnded = Task.WhenAny(watchers);
-                    var buffered = new List<ProviderUpdate>();
-                    var latest = new Dictionary<ProviderResource, ProviderSample>();
-                    var disconnected = ProviderProtocol.ReadAsync(pipe, lifetime.Token);
-                    long sequence = 0;
-                    try
-                    {
-                        while (!lifetime.IsCancellationRequested)
-                        {
-                            var next = queue.Reader.ReadAsync(lifetime.Token).AsTask();
-                            if (await Task.WhenAny(next, disconnected, watcherEnded) != next) break;
-                            var item = await next;
-                            if (pending.Count > 0)
-                            {
-                                if (!pending.Contains(item.Provider)) { buffered.Add(item.Update); continue; }
-                                if (!item.Update.Snapshot || !pending.Remove(item.Provider)) throw new InvalidDataException("Provider 缺少初始快照。");
-                                initial.AddRange(item.Update.Samples);
-                                if (pending.Count > 0) continue;
-                                await SendAsync(new(1, "snapshot", request.RequestId, Sequence: sequence++, Samples: [.. initial]));
-                                foreach (var sample in initial) latest[sample.Resource] = sample;
-                                foreach (var update in buffered) await ForwardAsync(update);
-                                buffered.Clear();
-                            }
-                            else await ForwardAsync(item.Update);
-                        }
-                    }
-                    finally
-                    {
-                        lifetime.Cancel();
-                        try { await Task.WhenAll(watchers); } catch (OperationCanceledException) { }
-                        try { await disconnected; } catch (Exception e) when (e is IOException or OperationCanceledException) { }
-                    }
-                    async Task SendAsync(ProviderMessage message)
-                    {
-                        using var write = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); write.CancelAfter(TimeSpan.FromSeconds(5));
-                        await ProviderProtocol.WriteAsync(pipe, message, write.Token);
-                    }
-                    async Task ForwardAsync(ProviderUpdate update)
-                    {
-                        foreach (var sample in update.Samples) latest[sample.Resource] = sample;
-                        if (update.Snapshot) await SendAsync(new(1, "snapshot", request.RequestId, Sequence: sequence++, Samples: [.. latest.Values]));
-                        else foreach (var sample in update.Samples) await SendAsync(new(1, "update", request.RequestId, Sequence: sequence++, Samples: [sample]));
-                    }
+                    await ObserveAsync(pipe, request.RequestId, groups, lifetime.Token, TimeSpan.FromSeconds(30));
                 }
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
@@ -211,6 +173,109 @@ internal sealed class CapabilityProviderServer(string sid, IEnumerable<ISessionC
             }
         }
     }
+
+    internal const int MaximumUpdates = 256;
+    // Bluetooth discovery may take 15s. Allow 32 full rounds of 128 resources or the equivalent in
+    // individual edges, without reserving that capacity for quiet subscriptions.
+    internal const int MaximumBufferedSamples = 4096;
+    internal static async Task ObserveAsync(Stream pipe, string requestId,
+        IGrouping<ISessionCapabilityProvider, ProviderResource>[] groups, CancellationToken stopping, TimeSpan initialTimeout)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        using var deadline = new CancellationTokenSource(initialTimeout);
+        var failure = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = deadline.Token.Register(() => failure.TrySetResult("等待检测源初始快照超时。"));
+        var queue = Channel.CreateBounded<(ISessionCapabilityProvider Provider, ProviderUpdate Update)>(MaximumUpdates);
+        var watchers = new List<Task>();
+        var pending = groups.Select(g => g.Key).ToHashSet();
+        var initial = new List<ProviderSample>();
+        var buffered = new List<ProviderUpdate>();
+        var bufferedSamples = 0;
+        var latest = new Dictionary<ProviderResource, ProviderSample>();
+        var disconnected = ProviderProtocol.ReadAsync(pipe, lifetime.Token);
+        // A provider may synchronously wait for a native listener before returning its Task.
+        // Arm cancellation before entering the first provider, independently of the receive loop.
+        var interrupt = InterruptAsync();
+        long sequence = 0;
+        try
+        {
+            foreach (var group in groups)
+            {
+                lifetime.Token.ThrowIfCancellationRequested();
+                watchers.Add(group.Key.ObserveAsync(group.ToArray(), update =>
+                {
+                    // Never cancel other providers under a publisher's lock or silently skip an edge.
+                    if (!queue.Writer.TryWrite((group.Key, update))) failure.TrySetResult("检测更新队列已满。");
+                }, lifetime.Token));
+            }
+            var ended = Task.WhenAny(watchers);
+            while (true)
+            {
+                lifetime.Token.ThrowIfCancellationRequested();
+                var next = queue.Reader.ReadAsync(lifetime.Token).AsTask();
+                await Task.WhenAny(ended, next);
+                if (failure.Task.IsCompleted) throw new InvalidDataException(await failure.Task);
+                if (ended.IsCompleted) break;
+                var item = await next;
+                if (pending.Count == 0) { await ForwardAsync(item.Update); continue; }
+                if (!pending.Remove(item.Provider))
+                {
+                    var cost = Math.Max(1, item.Update.Samples.Length);
+                    if (cost > MaximumBufferedSamples - bufferedSamples) throw new InvalidDataException("等待初始快照期间检测更新积压过多。");
+                    bufferedSamples += cost;
+                    buffered.Add(item.Update);
+                    continue;
+                }
+                if (!item.Update.Snapshot) throw new InvalidDataException("Provider 缺少初始快照。");
+                initial.AddRange(item.Update.Samples);
+                if (pending.Count > 0) continue;
+                registration.Dispose();
+                deadline.Dispose();
+                await SendAsync(new(1, "snapshot", requestId, Sequence: sequence++, Samples: [.. initial]));
+                foreach (var sample in initial) latest[sample.Resource] = sample;
+                initial.Clear();
+                foreach (var update in buffered) await ForwardAsync(update);
+                buffered.Clear();
+            }
+        }
+        catch (OperationCanceledException) when (failure.Task.IsCompleted)
+        {
+            // Keep the actual deadline/overflow reason for the host's failure reply.
+            throw new InvalidDataException(await failure.Task);
+        }
+        catch (OperationCanceledException) when (disconnected.IsCompleted || stopping.IsCancellationRequested) { }
+        finally
+        {
+            lifetime.Cancel();
+            await interrupt;
+            try { await disconnected; } catch (Exception e) when (e is IOException or OperationCanceledException) { }
+            finally { try { await Task.WhenAll(watchers); } catch (OperationCanceledException) { } }
+        }
+        if (failure.Task.IsCompleted) throw new InvalidDataException(await failure.Task);
+
+        async Task InterruptAsync()
+        {
+            await Task.WhenAny(disconnected, failure.Task);
+            await lifetime.CancelAsync();
+        }
+        async Task SendAsync(ProviderMessage message)
+        {
+            if (failure.Task.IsCompleted) throw new InvalidDataException(await failure.Task);
+            using var write = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); write.CancelAfter(TimeSpan.FromSeconds(5));
+            // Legacy readers reject unknown fields. Keep shared samples and the snapshot cache untouched.
+            if (!requestId.StartsWith(ProviderProtocol.LeaseProgressPrefix, StringComparison.Ordinal) &&
+                message.Samples is { } samples && Array.Exists(samples, static s => s.LeaseRequestId is not null))
+                message = message with { Samples = Array.ConvertAll(samples, static s =>
+                    s.LeaseRequestId is null ? s : s with { LeaseRequestId = null }) };
+            await ProviderProtocol.WriteAsync(pipe, message, write.Token);
+        }
+        async Task ForwardAsync(ProviderUpdate update)
+        {
+            foreach (var sample in update.Samples) latest[sample.Resource] = sample;
+            if (update.Snapshot) await SendAsync(new(1, "snapshot", requestId, Sequence: sequence++, Samples: [.. latest.Values]));
+            else foreach (var sample in update.Samples) await SendAsync(new(1, "update", requestId, Sequence: sequence++, Samples: [sample]));
+        }
+    }
 }
 
 internal sealed class ProgramCapabilityProvider : ISessionCapabilityProvider
@@ -219,29 +284,7 @@ internal sealed class ProgramCapabilityProvider : ISessionCapabilityProvider
     public async Task ObserveAsync(ProviderResource[] resources, Action<ProviderUpdate> publish, CancellationToken token)
     {
         if (resources.Any(r => r.CapabilityId != "process.running" || !ValidName(r.ResourceId))) throw new ArgumentException("程序检测参数无效。");
-        var gate = new object(); var initializing = true; var unknown = false;
-        var instances = resources.ToDictionary(r => r.ResourceId, _ => new HashSet<(int, DateTimeOffset)>(), StringComparer.OrdinalIgnoreCase);
-        ProviderSample Sample(ProviderResource r) => new(r, unknown ? StateQuality.Unknown : StateQuality.Known, "axiom.bool", 1,
-            Boolean: unknown ? null : instances[r.ResourceId].Count > 0);
-        await using var observer = new WindowsGameProcessObserver(resources.Select(r => r.ResourceId), change =>
-        {
-            lock (gate)
-            {
-                if (change.Instance is not { } instance)
-                {
-                    unknown = true;
-                    if (!initializing) publish(new(true, resources.Select(Sample).ToArray()));
-                    return;
-                }
-                var name = Path.GetFileName(instance.ExecutablePath);
-                if (!instances.TryGetValue(name, out var active)) return;
-                if (change.Running) active.Add((instance.ProcessId, instance.StartedAtUtc)); else active.Remove((instance.ProcessId, instance.StartedAtUtc));
-                if (!initializing) publish(new(false, [Sample(resources.Single(r => string.Equals(r.ResourceId, name, StringComparison.OrdinalIgnoreCase)))]));
-            }
-        });
-        observer.Start();
-        lock (gate) { publish(new(true, resources.Select(Sample).ToArray())); initializing = false; }
-        await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        await new ProgramObservation(resources, publish, token).RunAsync();
     }
     private static bool ValidName(string name) => name.Length is >= 5 and <= 132 && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
         name.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) < 0;

@@ -30,7 +30,7 @@ internal sealed class ClockEventCapabilityProvider(Func<Action, CancellationToke
     private static async Task ObserveWindowsAsync(Action changed, CancellationToken token)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("系统时钟通知需要Windows。");
-        using var clock = new WindowsSessionEvents(clockOnly: true);
+        using var clock = new WindowsSessionEvents(clockOnly: true, token: token);
         changed(); // Subscribe before the initial report so time/resume changes cannot be lost.
         await foreach (var _ in clock.ClockChanges.ReadAllAsync(token)) changed();
     }

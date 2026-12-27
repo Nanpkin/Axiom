@@ -30,7 +30,7 @@ internal static class RuleDraftDataPath
         // current user already owns the directory. Existing data remains usable;
         // do not make ordinary startup depend on this optional hardening step.
         try { directory.SetAccessControl(security); }
-        catch (UnauthorizedAccessException) when (WindowsIdentity.GetCurrent().User?.Value == sid) { }
+        catch (UnauthorizedAccessException) when (LocalUserPipe.ReadCurrentSid() == sid) { }
         return Path.Combine(root, "rules.db");
     }
 
@@ -47,6 +47,6 @@ internal static class RuleDraftDataPath
         security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
             FileSystemRights.FullControl, AccessControlType.Allow));
         try { file.SetAccessControl(security); }
-        catch (UnauthorizedAccessException) when (WindowsIdentity.GetCurrent().User?.Value == sid) { }
+        catch (UnauthorizedAccessException) when (LocalUserPipe.ReadCurrentSid() == sid) { }
     }
 }

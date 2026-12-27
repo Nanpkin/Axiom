@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -201,7 +200,7 @@ public sealed class RuleDraftWindow : Window
 
     private static async Task<RuleDraftMessage> RequestAsync(RuleDraftMessage request)
     {
-        var sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new UnauthorizedAccessException("No OS user SID.");
+        var sid = LocalUserPipe.ReadCurrentSid() ?? throw new UnauthorizedAccessException("No OS user SID.");
         using var pipe = new NamedPipeClientStream(".", RuleDraftProtocol.PipeName(sid), PipeDirection.InOut,
             PipeOptions.Asynchronous);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));

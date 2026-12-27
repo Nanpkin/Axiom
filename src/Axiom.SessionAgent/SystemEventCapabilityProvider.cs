@@ -10,7 +10,7 @@ internal sealed class SystemEventCapabilityProvider : ISessionCapabilityProvider
     public async Task ObserveAsync(ProviderResource[] resources, Action<ProviderUpdate> publish, CancellationToken token)
     {
         if (resources.Any(r => r.CapabilityId != SystemEventCapabilities.Event || !SystemEventCapabilities.Kinds.Contains(r.ResourceId))) throw new ArgumentException("系统事件资源无效。");
-        using var events = new WindowsSessionEvents();
+        using var events = new WindowsSessionEvents(token: token);
         var counts = resources.ToDictionary(r => r.ResourceId, _ => 0m);
         publish(new(true, [.. resources.Select(r => new ProviderSample(r, StateQuality.Known, "axiom.event-count", 1, Number: 0))]));
         await foreach (var kind in events.Events.ReadAllAsync(token))

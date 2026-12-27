@@ -13,7 +13,7 @@ public static class WindowsDisplayCount
     }
     private static async Task ObserveCoreAsync(string[] resources, Action<DisplayCountValue[], bool> publish, CancellationToken token)
     {
-        using var events = new WindowsSessionEvents(displayOnly: true);
+        using var events = new WindowsSessionEvents(displayOnly: true, token: token);
         await DisplayCountObservation.RunAsync(resources, events.Events, Read, publish, token, () => events.Failed);
     }
     public static int? Read()

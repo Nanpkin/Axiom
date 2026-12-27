@@ -11,6 +11,21 @@ namespace Axiom.Contracts;
 [SupportedOSPlatform("windows")]
 public static class LocalUserPipe
 {
+    public static string? ReadCurrentSid()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return identity.User?.Value;
+    }
+
+    public static string? ReadClientSid(this NamedPipeServerStream pipe)
+    {
+        // Both the lookup and token release must take place inside impersonation.
+        // Never cache a caller identity across requests or use the server SID instead.
+        string? sid = null;
+        pipe.RunAsClient(() => sid = ReadCurrentSid());
+        return sid;
+    }
+
     public static NamedPipeClientStream Create(string name) => new(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
 
     public static async Task ConnectForUserAsync(this NamedPipeClientStream pipe, int milliseconds, CancellationToken token)

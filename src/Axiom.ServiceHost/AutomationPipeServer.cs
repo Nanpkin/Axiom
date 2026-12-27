@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.IO.Pipes;
-using System.Security.Principal;
 using Axiom.Contracts;
 using Axiom.Domain;
 using Axiom.Engine;
@@ -12,22 +11,8 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
     IAutomationRuntimeLifetime lifetime, string sid, CancellationTokenSource exit, LoginStartupRegistration startup, ShortcutCoordinator shortcuts,
     EngineHost engine, WorkbenchUtilities utilities, UsageObservationController usage, ConfigurationSession configuration)
 {
-    private const int MaximumClients = LocalPipeFactory.AutomationMaximumClients;
     private readonly AutomationTaskRouter router = new(backends);
-    private readonly HashSet<Task> clients = [];
-    public async Task RunAsync()
-    {
-        while (!exit.IsCancellationRequested)
-        {
-            var pipe = LocalPipeFactory.Create(AutomationProtocol.PipeName(sid), sid, LocalPipeFactory.AutomationMaximumInstances);
-            try { await pipe.WaitForConnectionAsync(exit.Token); }
-            catch (OperationCanceledException) { pipe.Dispose(); break; }
-            clients.RemoveWhere(t => t.IsCompleted);
-            if (clients.Count >= MaximumClients) { pipe.Dispose(); continue; }
-            clients.Add(HandleAsync(pipe));
-        }
-        await Task.WhenAll(clients);
-    }
+    public Task RunAsync() => LocalPipeFactory.ListenAsync(AutomationProtocol.PipeName(sid), sid, exit.Token, HandleAsync);
     private async Task<AutomationSnapshot> ReadAsync(CancellationToken token)
     {
         var snapshots = new List<AutomationSnapshot>();
@@ -52,14 +37,16 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
             AutomationMessage? request = null;
             var authorized = false;
+            var mutationCommitted = false;
             try
             {
                 request = await AutomationProtocol.ReadAsync(pipe, deadline.Token);
-                string? actualSid = null;
-                pipe.RunAsClient(() => actualSid = WindowsIdentity.GetCurrent().User?.Value);
+                var actualSid = pipe.ReadClientSid();
                 if (actualSid != sid) throw new UnauthorizedAccessException("访问被拒绝。");
                 GameHdrPipePeer.RequireSameSession(pipe, request.Type == "restore-shortcuts" ? "Axiom.SessionAgent.exe" : null);
-                AutomationProtocol.ValidateRequest(request, DateTimeOffset.UtcNow);
+                if (request.Type == "save-stream")
+                    request = await AutomationProtocol.ReadSaveAsync(pipe, request, deadline.Token);
+                else AutomationProtocol.ValidateRequest(request, DateTimeOffset.UtcNow);
                 authorized = true;
                 if (request.Type is "export-configuration" or "preview-configuration")
                 {
@@ -137,6 +124,12 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                         request.Type == "run-tray-tool" ? await runtime.RunTrayToolAsync(request.ExpectedVersion!.Value, deadline.Token) : runtime.ReadTrayTool();
                     await AutomationProtocol.WriteAsync(pipe, new(1, "tray-tool", request.RequestId, TrayTool: tool), deadline.Token); return;
                 }
+                if (request.Type == "read-output-devices")
+                {
+                    var devices = await OutputDeviceCatalogClient.ReadAsync(sid, deadline.Token);
+                    await AutomationProtocol.WriteAsync(pipe, new(1, "output-devices", request.RequestId, OutputDevices: devices), deadline.Token);
+                    return;
+                }
                 if (request.Type == "read-tray")
                 {
                     var catalog = await TrayCatalogClient.ReadAsync(sid, deadline.Token);
@@ -148,6 +141,13 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                     if (request.Type is "save-group" or "delete-group") engine.RecordActivity(new(DateTimeOffset.UtcNow, "进程组",
                         request.Type == "save-group" ? "进程组已保存" : "进程组已删除", request.Group?.Name ?? "组已移除，已有任务保持原进程名单。", ActivityLevel.Success));
                     await AutomationProtocol.WriteAsync(pipe, result, deadline.Token); return;
+                }
+                if (request.Type == "read-rule-conditions")
+                {
+                    var report = backends.OfType<PluginTaskRuntime>().Single().ReadRuleConditions(
+                        request.Id!, request.ExpectedVersion!.Value, deadline.Token);
+                    await AutomationProtocol.WriteAsync(pipe, new(1, "rule-conditions", request.RequestId, Conditions: report), deadline.Token);
+                    return;
                 }
                 if (request.Type == "read-activity-detail")
                 {
@@ -205,11 +205,13 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
                     if (existing is not null && !ReferenceEquals(existing, backend))
                         throw new InvalidOperationException("更换执行适配器需要新建任务，原任务不会被覆盖。");
                     saved = await backend.SaveAsync(request.Task!, deadline.Token);
+                    mutationCommitted = true;
                 }
                 if (request.Type == "delete")
                 {
                     var owner = await router.FindOwnerAsync(request.Id!, deadline.Token) ?? throw new InvalidOperationException("任务已不存在。");
                     await owner.DeleteAsync(request.Id!, request.ExpectedVersion!.Value, deadline.Token);
+                    mutationCommitted = true;
                 }
                 if (request.Type == "shutdown")
                 {
@@ -222,6 +224,8 @@ internal sealed class AutomationPipeServer(ImmutableArray<IAutomationTaskBackend
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
+                // A failed receipt cannot turn a committed change into a rejection. Close the pipe so the UI rechecks.
+                if (mutationCommitted) return;
                 if (authorized && request?.Type is "save-game-mode" or "save" or "delete" or "save-shortcut" or "delete-shortcut" or "set-startup" or "shutdown" or "save-group" or "delete-group" or "save-steam-settings" or "refresh-steam-tool" or "save-tray-tool" or "run-tray-tool")
                     engine.RecordActivity(new(DateTimeOffset.UtcNow, "操作", "操作未完成", error.Message, ActivityLevel.Error,
                         request.Task?.Title));
